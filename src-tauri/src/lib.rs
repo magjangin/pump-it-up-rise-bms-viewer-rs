@@ -1,0 +1,352 @@
+mod bms_exporter;
+mod crypto;
+mod models;
+mod nx20_parser;
+mod scanner;
+mod unity_bundle;
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use std::time::Instant;
+
+use tauri::State;
+
+use models::{
+    ChartDetailResponse, ExportBatchResult, ExportOptions, ScanResponse, SongDetailResponse,
+    SongEntry,
+};
+
+struct AppState {
+    songs_by_id: Mutex<HashMap<String, SongEntry>>,
+}
+
+#[tauri::command]
+fn get_default_game_path() -> String {
+    scanner::get_default_game_path()
+}
+
+#[tauri::command]
+async fn scan_library(
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> Result<ScanResponse, String> {
+    let root_str = path
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .unwrap_or_else(scanner::get_default_game_path);
+    let root_clone = root_str.clone();
+
+    let (songs, duration_ms) = tauri::async_runtime::spawn_blocking(move || {
+        let started = Instant::now();
+        let songs = scanner::scan_songs(Path::new(&root_clone))?;
+        let elapsed = started.elapsed().as_millis();
+        Ok::<_, String>((songs, elapsed))
+    })
+    .await
+    .map_err(|e| format!("스캔 스레드 오류: {e}"))??;
+
+    let total_songs = songs.len();
+    let total_charts = songs.iter().map(|s| s.charts.len()).sum();
+
+    {
+        let mut guard = state.songs_by_id.lock().unwrap();
+        guard.clear();
+        for s in &songs {
+            guard.insert(s.id.clone(), s.clone());
+        }
+    }
+
+    Ok(ScanResponse {
+        game_root: root_str,
+        total_songs,
+        total_charts,
+        duration_ms,
+        songs,
+    })
+}
+
+#[tauri::command]
+async fn load_song_cover(
+    state: State<'_, AppState>,
+    song_id: String,
+) -> Result<SongDetailResponse, String> {
+    let cover_path = {
+        let guard = state.songs_by_id.lock().unwrap();
+        let song = guard
+            .get(&song_id)
+            .ok_or_else(|| format!("곡을 찾을 수 없습니다: {song_id}"))?;
+        song.cover_bundle_path.clone()
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = Instant::now();
+        let cover_data_url = cover_path.and_then(|p| {
+            scanner::extract_cover_png(Path::new(&p)).map(|png| scanner::cover_to_data_url(&png))
+        });
+        Ok(SongDetailResponse {
+            song_id,
+            cover_data_url,
+            load_ms: started.elapsed().as_millis(),
+        })
+    })
+    .await
+    .map_err(|e| format!("커버 로드 스레드 오류: {e}"))?
+}
+
+#[tauri::command]
+async fn load_chart_detail(
+    state: State<'_, AppState>,
+    song_id: String,
+    chart_name: String,
+) -> Result<ChartDetailResponse, String> {
+    let (song_title, slot) = {
+        let guard = state.songs_by_id.lock().unwrap();
+        let song = guard
+            .get(&song_id)
+            .ok_or_else(|| format!("곡을 찾을 수 없습니다: {song_id}"))?;
+        let slot = song
+            .charts
+            .iter()
+            .find(|c| c.name == chart_name)
+            .cloned()
+            .ok_or_else(|| format!("차트를 찾을 수 없습니다: {song_id} / {chart_name}"))?;
+        (song.title.clone(), slot)
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = Instant::now();
+        let chart = scanner::load_chart(&song_id, &slot)?;
+        let bms_text = bms_exporter::to_bms(&chart, Some(&song_title));
+        let tap_count = chart.tap_count();
+        let hold_count = chart.hold_count();
+        Ok(ChartDetailResponse {
+            song_id,
+            chart_name: slot.name,
+            mode: slot.mode,
+            level: slot.level,
+            lane_count: chart.lane_count,
+            initial_bpm: chart.initial_bpm,
+            duration_sec: chart.duration_sec,
+            note_count: chart.notes.len(),
+            tap_count,
+            hold_count,
+            bpm_event_count: chart.bpm_events.len(),
+            bms_text,
+            raw_preview_text: chart.raw_preview_text,
+            load_ms: started.elapsed().as_millis(),
+        })
+    })
+    .await
+    .map_err(|e| format!("차트 파싱 스레드 오류: {e}"))?
+}
+
+#[tauri::command]
+async fn export_songs(
+    state: State<'_, AppState>,
+    song_ids: Vec<String>,
+    output_dir: String,
+    options: ExportOptions,
+) -> Result<ExportBatchResult, String> {
+    let songs: Vec<SongEntry> = {
+        let guard = state.songs_by_id.lock().unwrap();
+        song_ids
+            .iter()
+            .filter_map(|id| guard.get(id).cloned())
+            .collect()
+    };
+    if songs.is_empty() {
+        return Err("추출할 곡이 없습니다.".into());
+    }
+    let out_path = PathBuf::from(output_dir);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        scanner::export_batch(&songs, &out_path, &options)
+    })
+    .await
+    .map_err(|e| format!("추출 스레드 오류: {e}"))
+}
+
+#[tauri::command]
+fn save_text_file(path: String, content: String) -> Result<usize, String> {
+    let bytes = content.as_bytes();
+    fs::write(&path, bytes).map_err(|e| format!("파일 저장 실패: {e}"))?;
+    Ok(bytes.len())
+}
+
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    let p = Path::new(&path);
+    if !p.exists() {
+        return Err(format!("경로가 존재하지 않습니다: {path}"));
+    }
+    Command::new("explorer")
+        .arg(p)
+        .spawn()
+        .map_err(|e| format!("탐색기 실행 실패: {e}"))?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(AppState {
+            songs_by_id: Mutex::new(HashMap::new()),
+        })
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            get_default_game_path,
+            scan_library,
+            load_song_cover,
+            load_chart_detail,
+            export_songs,
+            save_text_file,
+            open_folder
+        ])
+        .run(tauri::generate_context!())
+        .expect("PIU Rise BMS Viewer RS 실행 중 오류가 발생했습니다.");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use models::{BpmEvent, ParsedChart, ParsedNote};
+
+    #[test]
+    fn test_hash_str_deterministic_and_uppercase() {
+        let h1 = crypto::get_hash_str("STEP", "10001_Single_10");
+        let h2 = crypto::get_hash_str("STEP", "10001_Single_10");
+        let h3 = crypto::get_hash_str("STEP", "10001_Single_11");
+
+        assert_eq!(h1.len(), 64);
+        assert_eq!(h1, h2);
+        assert_ne!(h1, h3);
+        assert_eq!(h1, h1.to_ascii_uppercase());
+    }
+
+    #[test]
+    fn test_bms_exporter_header_and_tap_vs_hold() {
+        let notes = vec![
+            ParsedNote {
+                time_sec: 0.0,
+                end_time_sec: 0.0,
+                measure_beat: 0.0,
+                end_measure_beat: 0.0,
+                lane_index: 0,
+            },
+            ParsedNote {
+                time_sec: 0.5,
+                end_time_sec: 1.5,
+                measure_beat: 0.25,
+                end_measure_beat: 0.75,
+                lane_index: 2,
+            },
+        ];
+        let bpm_events = vec![
+            BpmEvent {
+                time_sec: 0.0,
+                measure_beat: 0.0,
+                bpm: 150.0,
+            },
+            BpmEvent {
+                time_sec: 1.6,
+                measure_beat: 1.0,
+                bpm: 180.5,
+            },
+        ];
+        let chart = ParsedChart {
+            song_id: "10001".to_string(),
+            chart_name: "Single_10".to_string(),
+            lane_count: 5,
+            initial_bpm: 150.0,
+            duration_sec: 2.0,
+            notes,
+            bpm_events,
+            raw_preview_text: "raw".to_string(),
+        };
+
+        assert_eq!(chart.tap_count(), 1);
+        assert_eq!(chart.hold_count(), 1);
+
+        let bms = bms_exporter::to_bms(&chart, Some("PIU Rise Test"));
+        assert!(bms.contains("#TITLE PIU Rise Test [Single_10]"));
+        assert!(bms.contains("#BPM 150"));
+        assert!(bms.contains("#BPM01 180.5"));
+        assert!(bms.contains("#BMSEDITER_PROFILE pump_it_up_rise"));
+        assert!(bms.contains("#00016:01"));
+        assert!(bms.contains("#00012:00020003"));
+        assert!(bms.contains("#00108:01"));
+    }
+
+    #[test]
+    fn test_real_piu_rise_game_scan_decrypt_bms_cover_audio() {
+        let game_root_str = scanner::get_default_game_path();
+        let game_root = Path::new(&game_root_str);
+        if !game_root.is_dir() {
+            println!("Skipping real PIU Rise test: game folder not found ({game_root_str})");
+            return;
+        }
+
+        let t0 = Instant::now();
+        let songs = scanner::scan_songs(game_root).expect("실제 게임 폴더 스캔 실패");
+        let scan_ms = t0.elapsed().as_millis();
+        let total_charts: usize = songs.iter().map(|s| s.charts.len()).sum();
+
+        println!(
+            "[RS 실측] 경로: {} | 총 {}곡, 총 {}개 차트 — {} ms",
+            game_root_str,
+            songs.len(),
+            total_charts,
+            scan_ms
+        );
+        assert!(!songs.is_empty(), "스캔된 곡이 0곡입니다.");
+        assert!(total_charts > 0, "스캔된 차트가 0개입니다.");
+
+        // 10001 우선, 없으면 첫 곡으로 복호화 + NX20 + BMS + 오디오 + 커버 검증
+        let sample = songs
+            .iter()
+            .find(|s| s.id == "10001")
+            .unwrap_or(&songs[0]);
+
+        let t1 = Instant::now();
+        let first_slot = &sample.charts[0];
+        let chart = scanner::load_chart(&sample.id, first_slot).expect("NX20 복호화/파싱 실패");
+        let bms = bms_exporter::to_bms(&chart, Some(&sample.title));
+        assert!(bms.contains("#TITLE"));
+        assert!(bms.contains("#BMSEDITER_PROFILE pump_it_up_rise"));
+        assert!(!chart.notes.is_empty(), "파싱된 노트가 0개입니다.");
+
+        let audio = sample
+            .audio_file_path
+            .as_deref()
+            .and_then(|p| scanner::extract_audio_bytes(Path::new(p)));
+        assert!(audio.is_some(), "오디오 복호화 실패: {}", sample.id);
+        let (audio_bytes, audio_ext) = audio.unwrap();
+
+        let cover = sample
+            .cover_bundle_path
+            .as_deref()
+            .and_then(|p| scanner::extract_cover_png(Path::new(p)));
+        assert!(cover.is_some(), "커버 PNG 디코딩 실패: {}", sample.id);
+        let cover_bytes = cover.unwrap();
+
+        println!(
+            "[RS 실측] 샘플 '{}' ({}개 차트) | 첫 차트 '{}' ({}키, BPM {:.2}, 노트 {} [탭 {}, 롱 {}]) | BMS {}바이트 | 오디오 {} ({}바이트) | 커버 PNG {}바이트 — {} ms",
+            sample.id,
+            sample.charts.len(),
+            first_slot.name,
+            chart.lane_count,
+            chart.initial_bpm,
+            chart.notes.len(),
+            chart.tap_count(),
+            chart.hold_count(),
+            bms.len(),
+            audio_ext,
+            audio_bytes.len(),
+            cover_bytes.len(),
+            t1.elapsed().as_millis()
+        );
+    }
+}
