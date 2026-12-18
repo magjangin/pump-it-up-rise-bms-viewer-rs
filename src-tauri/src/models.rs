@@ -103,6 +103,8 @@ pub struct ChartDetailResponse {
     pub bpm_event_count: usize,
     pub bms_text: String,
     pub raw_preview_text: String,
+    /// BMS 출력 경고 (충돌 병합 · BPM 초과 · 동기 불일치)
+    pub bms_warnings: Vec<String>,
     pub load_ms: u128,
 }
 
@@ -122,6 +124,8 @@ pub struct SongExportResult {
     pub bms_saved: usize,
     pub audio_saved: bool,
     pub cover_saved: bool,
+    /// 저장은 됐지만 확인이 필요한 항목 (BMS 변환 경고 등)
+    pub warnings: Vec<String>,
     pub error: Option<String>,
 }
 
