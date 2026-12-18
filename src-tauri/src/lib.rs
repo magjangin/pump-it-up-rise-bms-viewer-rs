@@ -119,7 +119,7 @@ async fn load_chart_detail(
     tauri::async_runtime::spawn_blocking(move || {
         let started = Instant::now();
         let chart = scanner::load_chart(&song_id, &slot)?;
-        let bms_text = bms_exporter::to_bms(&chart, Some(&song_title));
+        let bms = bms_exporter::to_bms_report(&chart, Some(&song_title));
         let tap_count = chart.tap_count();
         let hold_count = chart.hold_count();
         Ok(ChartDetailResponse {
@@ -134,8 +134,9 @@ async fn load_chart_detail(
             tap_count,
             hold_count,
             bpm_event_count: chart.bpm_events.len(),
-            bms_text,
+            bms_text: bms.text,
             raw_preview_text: chart.raw_preview_text,
+            bms_warnings: bms.warnings,
             load_ms: started.elapsed().as_millis(),
         })
     })
