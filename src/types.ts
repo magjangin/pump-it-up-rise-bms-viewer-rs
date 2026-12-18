@@ -45,6 +45,8 @@ export interface ChartDetailResponse {
   bpmEventCount: number;
   bmsText: string;
   rawPreviewText: string;
+  /** BMS 변환 중 생긴 경고 (겹친 이벤트 병합, BPM 테이블 초과, division 사이 싱크 어긋남) */
+  bmsWarnings: string[];
   loadMs: number;
 }
 
@@ -60,6 +62,8 @@ export interface SongExportResult {
   bmsSaved: number;
   audioSaved: boolean;
   coverSaved: boolean;
+  /** 저장은 됐지만 확인이 필요한 항목 (BMS 변환 경고 등) */
+  warnings: string[];
   error: string | null;
 }
 

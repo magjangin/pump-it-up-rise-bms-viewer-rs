@@ -57,6 +57,8 @@ export default function App() {
 
   const [selectedChartName, setSelectedChartName] = useState<string | null>(null);
   const [chartDetail, setChartDetail] = useState<ChartDetailResponse | null>(null);
+  const [chartError, setChartError] = useState<string | null>(null);
+  const [savingBms, setSavingBms] = useState(false);
   const [loadingChart, setLoadingChart] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("bms");
@@ -168,6 +170,7 @@ export default function App() {
 
     let cancelled = false;
     setLoadingChart(true);
+    setChartError(null);
     setStatusText(`${selectedSong.id} / ${selectedChartName} 복호화 및 BMS 변환 중...`);
 
     invoke<ChartDetailResponse>("load_chart_detail", {
@@ -184,6 +187,7 @@ export default function App() {
       .catch((err) => {
         if (!cancelled) {
           setChartDetail(null);
+          setChartError(String(err));
           setStatusText(`차트 파싱 실패: ${String(err)}`);
         }
       })
@@ -228,21 +232,26 @@ export default function App() {
 
   const handleCopyBms = async () => {
     if (!chartDetail?.bmsText) return;
-    await navigator.clipboard.writeText(chartDetail.bmsText);
-    setCopied(true);
-    setStatusText("BMS 텍스트를 클립보드에 복사했습니다.");
-    setTimeout(() => setCopied(false), 1500);
+    try {
+      await navigator.clipboard.writeText(chartDetail.bmsText);
+      setCopied(true);
+      setStatusText("BMS 텍스트를 클립보드에 복사했습니다.");
+      setTimeout(() => setCopied(false), 1500);
+    } catch (err) {
+      setStatusText(`클립보드 복사 실패: ${String(err)}`);
+    }
   };
 
   const handleSaveBms = async () => {
-    if (!chartDetail) return;
-    const outPath = await save({
-      title: "BMS 파일 저장",
-      defaultPath: `${chartDetail.songId}_${chartDetail.chartName}.bms`,
-      filters: [{ name: "BMS Chart", extensions: ["bms"] }],
-    });
-    if (!outPath) return;
+    if (!chartDetail || savingBms) return;
+    setSavingBms(true);
     try {
+      const outPath = await save({
+        title: "BMS 파일 저장",
+        defaultPath: `${chartDetail.songId}_${chartDetail.chartName}.bms`,
+        filters: [{ name: "BMS Chart", extensions: ["bms"] }],
+      });
+      if (!outPath) return;
       const bytes = await invoke<number>("save_text_file", {
         path: outPath,
         content: chartDetail.bmsText,
@@ -250,6 +259,8 @@ export default function App() {
       setStatusText(`BMS 저장 완료: ${outPath} (${bytes.toLocaleString()} B)`);
     } catch (err) {
       setStatusText(`BMS 저장 실패: ${String(err)}`);
+    } finally {
+      setSavingBms(false);
     }
   };
 
@@ -491,7 +502,11 @@ export default function App() {
                   {copied ? <Check size={13} color="#34d399" /> : <Copy size={13} />}
                   {copied ? "복사됨" : "BMS 복사"}
                 </button>
-                <button className="btn btn-sky" onClick={handleSaveBms}>
+                <button
+                  className="btn btn-sky"
+                  onClick={handleSaveBms}
+                  disabled={exporting || savingBms}
+                >
                   <Save size={13} />
                   .bms 저장
                 </button>
@@ -544,8 +559,15 @@ export default function App() {
                           {chartDetail.bmsText.length.toLocaleString()} B ({chartDetail.loadMs} ms)
                         </span>
                       </div>
+                      {chartDetail.bmsWarnings.length > 0 && (
+                        <div className="notice-box">{chartDetail.bmsWarnings.join("\n")}</div>
+                      )}
                       <pre className="bms-viewer">{chartDetail.bmsText}</pre>
                     </>
+                  ) : chartError ? (
+                    <div className="notice-box notice-error">
+                      {selectedChartName} 차트를 읽지 못했습니다: {chartError}
+                    </div>
                   ) : (
                     <div className="empty-state">차트를 선택하세요.</div>
                   )}
@@ -671,8 +693,19 @@ export default function App() {
                             <td>{r.bmsSaved}개</td>
                             <td>{r.audioSaved ? "O" : "-"}</td>
                             <td>{r.coverSaved ? "O" : "-"}</td>
-                            <td style={{ color: r.error ? "#fb7185" : "#34d399" }}>
-                              {r.error ?? "성공"}
+                            <td
+                              style={{
+                                color: r.error
+                                  ? "#fb7185"
+                                  : r.warnings.length > 0
+                                    ? "#fbbf24"
+                                    : "#34d399",
+                              }}
+                            >
+                              {r.error ??
+                                (r.warnings.length > 0
+                                  ? `성공 (경고: ${r.warnings.join("; ")})`
+                                  : "성공")}
                             </td>
                           </tr>
                         ))}
