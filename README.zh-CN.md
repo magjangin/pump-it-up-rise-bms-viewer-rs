@@ -10,9 +10,9 @@
 ## 主要功能
 - 并行扫描 `PUMP IT UP RISE_Data\DataAssets` 和 `StreamingAssets\aa\StandaloneWindows64\preview_assets_*` 文件夹，查找曲目和谱面（`Single` / `HalfDouble` / `Double`，Lv.1~28）。
 - 使用 AES-256-CBC 解密加密的谱面（`STEP`）和音频（`AUDIO`）。
-- 读取 NX20 谱面，区分点击与长按。
+- 读取 NX20 谱面，区分点击与长按（支持跳过 `nDivMeta` 个 8 字节 `(key, val)` division 元数据对，以及通道数/数量/非有限值校验）。
 - 将谱面还原为 `#BMSEDITER_PROFILE pump_it_up_rise` 规格的 `.bms`。
-- 从 `preview_*.bundle` 中将封面 `Texture2D` 提取为 PNG。
+- 从 `preview*.bundle`（排除 `previewvideo_`，选取最大文件以避开占位 stub）中将封面 `Texture2D` 提取为 PNG。
 - 支持模式筛选（`ALL` / `Single` / `HalfDouble` / `Double`）、按难度预览·保存 BMS，以及查看 NX20 原文。
 - 将勾选的曲目或当前曲目导出到曲目文件夹。可从全部难度的 BMS、解密后的音频（`music.mp3` / `ogg` / `wav`，保持原始格式）、`cover.png` 中任选所需内容。
 
@@ -28,8 +28,8 @@
 - **重叠处理：** 同一通道同一位置的事件不会被覆盖。仅对发生重叠、或 192 细分会使位置被取整的小节行，把细分提高到 384、768；若在 768 仍重叠（同时音符、长按结尾 = 下一长按开头），长按结尾标记保持原位，把另一事件移到相邻 1/768 小节的空位。只有找不到空位时才合并，并以警告显示数量。
 - **同步检查：** 对每个音符比较由 BPM 模型算出的谱面时间与基于 NX20 `msStart` 的音频时间；若有音符偏差超过 5 ms（如 division 之间的停顿或延迟），以警告显示数量和最大偏差。
 - **BPM 表：** 按 1e-6 精度合并相同值，最多写入 `#BPM01`..`#BPMFF`（255 个）。放不下的变速会以警告显示数量。
-- **警告与错误：** 转换警告显示在 BMS 标签页的黄色框和导出日志中；读取失败的谱面会连同原因显示在红色框和状态栏中。
-- **文件名：** 禁用字符（`<>:"/\|?*`）和控制字符替换为 `_`，截断到 120 个字符后去掉末尾空格和句点。`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`（不区分大小写，带不带扩展名均算）会加 `_`，同一次导出内重名的文件会加编号。
+- **警告与错误：** 转换警告（及封面提取失败原因）显示在 BMS 标签页的黄色框和导出日志中；读取失败的谱面或音频会连同原因显示在红色框和状态栏中。
+- **头部与文件名：** BMS `#TITLE` 中的换行和控制字符替换为空格。文件名中的禁用字符（`<>:"/\|?*`）和控制字符替换为 `_`，截断到 120 个字符后去掉末尾空格和句点。`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`（不区分大小写，带不带扩展名均算）会加 `_`，同一次导出内重名的文件会加编号。
 
 ## 已知限制
 - division 之间 BPM 模型无法解释的 `msStart` 跳变（停顿或延迟）不会转换为 BMS 的 STOP，其后的音符可能偏差警告中显示的量。
@@ -65,5 +65,6 @@ npx tauri build --no-bundle   # 生成 Release 单文件可执行程序
 ```powershell
 cd src-tauri
 cargo test --release -- --nocapture
+cargo test --release test_steam_full_sweep_charts_and_assets -- --ignored --nocapture
 ```
 如果找不到游戏文件夹，将跳过针对实际游戏文件夹的测试。

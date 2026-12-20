@@ -10,9 +10,9 @@ It is a port of `pump-it-up-rise-bms-viewer` (built with .NET + Avalonia) to **T
 ## Features
 - Scans the `PUMP IT UP RISE_Data\DataAssets` and `StreamingAssets\aa\StandaloneWindows64\preview_assets_*` folders in parallel to find songs and charts (`Single` / `HalfDouble` / `Double`, Lv.1~28).
 - Decrypts the encrypted charts (`STEP`) and audio (`AUDIO`) with AES-256-CBC.
-- Reads NX20 charts and distinguishes taps from holds.
+- Reads NX20 charts and distinguishes taps from holds (including skipping 8-byte `(key, val)` division metadata pairs counted by `nDivMeta`, plus lane/count/non-finite value validation).
 - Converts charts back to `.bms` in the `#BMSEDITER_PROFILE pump_it_up_rise` format.
-- Extracts cover `Texture2D` images as PNG from `preview_*.bundle`.
+- Extracts cover `Texture2D` images as PNG from the largest non-`previewvideo_` `preview*.bundle` (automatically falling back to `preview1_*.bundle` when `preview_*.bundle` is a stub).
 - Supports mode filters (`ALL` / `Single` / `HalfDouble` / `Double`), per-difficulty BMS preview and save, and viewing the original NX20 text.
 - Extracts the checked songs or the current song into song folders. You can choose any of: BMS for all difficulties, decrypted audio (`music.mp3` / `ogg` / `wav`, kept in its original format) and `cover.png`.
 
@@ -28,8 +28,8 @@ It is a port of `pump-it-up-rise-bms-viewer` (built with .NET + Avalonia) to **T
 - **Collisions:** events that land on the same channel and slot are never overwritten. Only a measure line that collides, or whose positions 192 divisions would round, is refined to 384 or 768 divisions; if they still collide at 768 (simultaneous notes, hold end = next hold start), the hold end marker stays in place and the other event moves to a free slot 1/768 measure away. Only when no slot is free are events merged, and the count is shown as a warning.
 - **Sync check:** for each note, the chart time from the BPM model is compared with the audio time from the NX20 `msStart`; if any note is off by more than 5 ms (e.g. a stop or delay between divisions), the count and the largest difference are shown as a warning.
 - **BPM table:** values equal to 1e-6 are merged and written as `#BPM01`..`#BPMFF` (255 entries). Changes that do not fit are counted in a warning.
-- **Warnings and errors:** conversion warnings appear in the yellow box on the BMS tab and in the export log; charts that failed to load appear in a red box and the status bar with the reason.
-- **File names:** forbidden characters (`<>:"/\|?*`) and control characters become `_`, names are cut to 120 characters and trailing spaces/dots are removed. `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9` and `LPT1`–`LPT9` (any case, with or without extension) get a `_`, and duplicate names within one export get a number.
+- **Warnings and errors:** conversion warnings (and cover extraction failures) appear in the yellow box on the BMS tab and in the export log; charts or audio that failed to load appear in a red box and the status bar with the reason.
+- **Headers and file names:** newlines and control characters in BMS `#TITLE` become spaces. In file names, forbidden characters (`<>:"/\|?*`) and control characters become `_`, names are cut to 120 characters and trailing spaces/dots are removed. `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9` and `LPT1`–`LPT9` (any case, with or without extension) get a `_`, and duplicate names within one export get a number.
 
 ## Known Limitations
 - Jumps in `msStart` between divisions that the BPM model does not explain (stops or delays) are not converted to BMS STOPs. Notes after them may be off by the amount shown in the warning.
@@ -65,5 +65,6 @@ The executable is created at `src-tauri\target\release\pump-it-up-rise-bms-viewe
 ```powershell
 cd src-tauri
 cargo test --release -- --nocapture
+cargo test --release test_steam_full_sweep_charts_and_assets -- --ignored --nocapture
 ```
 If the game folder is not found, the tests against the real game folder are skipped.

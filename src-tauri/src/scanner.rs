@@ -19,6 +19,7 @@ pub const DEFAULT_PRIMARY_PATH: &str = r"H:\pump it up hwa";
 pub const DEFAULT_STEAM_PATH: &str = r"H:\steam\steamapps\common\PUMP IT UP RISE";
 
 const MODES: [&str; 3] = ["Single", "HalfDouble", "Double"];
+const MAX_TEXTURE_DIM: usize = 16_384;
 
 pub fn get_default_game_path() -> String {
     if Path::new(DEFAULT_PRIMARY_PATH).is_dir() {
@@ -54,7 +55,7 @@ pub fn scan_songs(game_root: &Path) -> Result<Vec<SongEntry>, String> {
         .map_err(|e| format!("DataAssets 폴더 읽기 실패: {e}"))?;
     for entry in entries.flatten() {
         if let Ok(ft) = entry.file_type() {
-            if !ft.is_file() {
+            if !ft.is_file() && !ft.is_symlink() {
                 continue;
             }
         }
@@ -129,18 +130,33 @@ pub fn scan_songs(game_root: &Path) -> Result<Vec<SongEntry>, String> {
             };
 
             let cover_bundle_path = fs::read_dir(dir).ok().and_then(|rd| {
-                rd.flatten().find_map(|e| {
-                    let fname = e.file_name().to_string_lossy().to_string();
-                    let lower = fname.to_ascii_lowercase();
-                    if lower.starts_with("preview_")
-                        && lower.ends_with(".bundle")
-                        && !lower.starts_with("previewvideo_")
-                    {
-                        Some(e.path().to_string_lossy().to_string())
-                    } else {
-                        None
-                    }
-                })
+                let mut candidates: Vec<(u64, u8, String, PathBuf)> = rd
+                    .flatten()
+                    .filter_map(|e| {
+                        let ft = e.file_type().ok()?;
+                        if !ft.is_file() && !ft.is_symlink() {
+                            return None;
+                        }
+                        let fname = e.file_name().to_string_lossy().to_string();
+                        let lower = fname.to_ascii_lowercase();
+                        if lower.starts_with("preview")
+                            && lower.ends_with(".bundle")
+                            && !lower.starts_with("previewvideo_")
+                        {
+                            let size = e.metadata().map(|m| m.len()).unwrap_or(0);
+                            // 일부 곡은 preview_*.bundle이 ~1KB 스텁이고 preview1_*.bundle에 실제 Texture2D가 들어 있다.
+                            let pref = if lower.starts_with("preview_") { 0 } else { 1 };
+                            Some((size, pref, lower, e.path()))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+                candidates
+                    .into_iter()
+                    .next()
+                    .map(|(_, _, _, p)| p.to_string_lossy().to_string())
             });
 
             let has_cover = cover_bundle_path.is_some();
@@ -176,11 +192,11 @@ pub fn load_chart(song_id: &str, slot: &ChartSlot) -> Result<ParsedChart, String
     nx20_parser::parse(song_id, &slot.name, &decrypted)
 }
 
-pub fn extract_audio_bytes(audio_path: &Path) -> Option<(Vec<u8>, &'static str)> {
+pub fn extract_audio_bytes(audio_path: &Path) -> Result<(Vec<u8>, &'static str), String> {
     if !audio_path.is_file() {
-        return None;
+        return Err(format!("오디오 파일이 없습니다: {}", audio_path.display()));
     }
-    let dec = crypto::decrypt_file(audio_path).ok()?;
+    let dec = crypto::decrypt_file(audio_path)?;
     let ext = if dec.len() >= 4 && &dec[0..4] == b"OggS" {
         "ogg"
     } else if dec.len() >= 4 && &dec[0..4] == b"RIFF" {
@@ -188,22 +204,33 @@ pub fn extract_audio_bytes(audio_path: &Path) -> Option<(Vec<u8>, &'static str)>
     } else {
         "mp3"
     };
-    Some((dec, ext))
+    Ok((dec, ext))
 }
 
-pub fn extract_cover_png(bundle_path: &Path) -> Option<Vec<u8>> {
+pub fn extract_cover_png(bundle_path: &Path) -> Result<Vec<u8>, String> {
     if !bundle_path.is_file() {
-        return None;
+        return Err(format!("커버 번들이 없습니다: {}", bundle_path.display()));
     }
-    let bundle = UnityBundle::open(bundle_path).ok()?;
-    let entry = bundle.main_assets_entry()?;
-    let bytes = bundle.entry_bytes(entry)?;
-    let sf = SerializedFile::parse(bytes).ok()?;
+    let bundle = UnityBundle::open(bundle_path)?;
+    let entry = bundle
+        .main_assets_entry()
+        .ok_or_else(|| "번들 내 메인 에셋 엔트리가 없습니다.".to_string())?;
+    let bytes = bundle
+        .entry_bytes(entry)
+        .ok_or_else(|| "번들 메인 에셋 엔트리 범위가 손상되었습니다.".to_string())?;
+    let sf = SerializedFile::parse(bytes)?;
 
     let mut chosen: Option<AssetValue> = None;
+    let mut tex_count = 0usize;
+    let mut last_err: Option<String> = None;
     for obj in sf.objects_of_class(CLASS_TEXTURE2D) {
-        let Ok(val) = sf.read_object(obj) else {
-            continue;
+        tex_count += 1;
+        let val = match sf.read_object(obj) {
+            Ok(v) => v,
+            Err(e) => {
+                last_err = Some(e);
+                continue;
+            }
         };
         let w = val.get("m_Width").and_then(AssetValue::as_i64).unwrap_or(0);
         let h = val.get("m_Height").and_then(AssetValue::as_i64).unwrap_or(0);
@@ -213,10 +240,33 @@ pub fn extract_cover_png(bundle_path: &Path) -> Option<Vec<u8>> {
         }
     }
 
-    let tex = chosen?;
-    let width = tex.get("m_Width").and_then(AssetValue::as_i64)? as usize;
-    let height = tex.get("m_Height").and_then(AssetValue::as_i64)? as usize;
-    let fmt = tex.get("m_TextureFormat").and_then(AssetValue::as_i64)? as i32;
+    let tex = chosen.ok_or_else(|| {
+        format!(
+            "유효한 Texture2D를 찾지 못했습니다 (후보 {tex_count}개{})",
+            last_err
+                .map(|e| format!(", 마지막 오류: {e}"))
+                .unwrap_or_default()
+        )
+    })?;
+    let width = usize::try_from(
+        tex.get("m_Width")
+            .and_then(AssetValue::as_i64)
+            .ok_or("m_Width 누락")?,
+    )
+    .map_err(|_| "유효하지 않은 Texture2D 너비")?;
+    let height = usize::try_from(
+        tex.get("m_Height")
+            .and_then(AssetValue::as_i64)
+            .ok_or("m_Height 누락")?,
+    )
+    .map_err(|_| "유효하지 않은 Texture2D 높이")?;
+    if width == 0 || height == 0 || width > MAX_TEXTURE_DIM || height > MAX_TEXTURE_DIM {
+        return Err(format!("지원 범위를 벗어난 텍스처 크기: {width}x{height}"));
+    }
+    let fmt = tex
+        .get("m_TextureFormat")
+        .and_then(AssetValue::as_i64)
+        .ok_or("m_TextureFormat 누락")? as i32;
 
     let mut img_bytes = tex
         .get("image data")
@@ -237,11 +287,17 @@ pub fn extract_cover_png(bundle_path: &Path) -> Option<Vec<u8>> {
         }
     }
     if img_bytes.is_empty() {
-        return None;
+        return Err("Texture2D 이미지 데이터가 비어 있습니다.".into());
     }
 
-    let rgba = decode_unity_texture(&img_bytes, width, height, fmt)?;
+    let rgba = decode_unity_texture(&img_bytes, width, height, fmt).ok_or_else(|| {
+        format!(
+            "텍스처 디코딩 실패 (format={fmt}, {width}x{height}, {}B)",
+            img_bytes.len()
+        )
+    })?;
     encode_flipped_png(&rgba, width as u32, height as u32)
+        .ok_or_else(|| format!("PNG 인코딩 실패 ({width}x{height})"))
 }
 
 pub fn cover_to_data_url(png_bytes: &[u8]) -> String {
@@ -266,40 +322,44 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
     match fmt {
         // RGB24
         3 => {
-            if data.len() < count * 3 {
+            let byte_len = count.checked_mul(3)?;
+            if data.len() < byte_len {
                 return None;
             }
-            let mut out = Vec::with_capacity(count * 4);
-            for chunk in data[..count * 3].chunks_exact(3) {
+            let mut out = Vec::with_capacity(count.checked_mul(4)?);
+            for chunk in data[..byte_len].chunks_exact(3) {
                 out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
             }
             Some(out)
         }
         // RGBA32
         4 => {
-            if data.len() < count * 4 {
+            let byte_len = count.checked_mul(4)?;
+            if data.len() < byte_len {
                 return None;
             }
-            Some(data[..count * 4].to_vec())
+            Some(data[..byte_len].to_vec())
         }
         // ARGB32
         5 => {
-            if data.len() < count * 4 {
+            let byte_len = count.checked_mul(4)?;
+            if data.len() < byte_len {
                 return None;
             }
-            let mut out = Vec::with_capacity(count * 4);
-            for c in data[..count * 4].chunks_exact(4) {
+            let mut out = Vec::with_capacity(byte_len);
+            for c in data[..byte_len].chunks_exact(4) {
                 out.extend_from_slice(&[c[1], c[2], c[3], c[0]]);
             }
             Some(out)
         }
         // BGRA32
         14 => {
-            if data.len() < count * 4 {
+            let byte_len = count.checked_mul(4)?;
+            if data.len() < byte_len {
                 return None;
             }
-            let mut out = Vec::with_capacity(count * 4);
-            for c in data[..count * 4].chunks_exact(4) {
+            let mut out = Vec::with_capacity(byte_len);
+            for c in data[..byte_len].chunks_exact(4) {
                 out.extend_from_slice(&[c[2], c[1], c[0], c[3]]);
             }
             Some(out)
@@ -361,11 +421,12 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
 }
 
 fn encode_flipped_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    let row_bytes = (width as usize) * 4;
-    if rgba.len() < row_bytes * (height as usize) {
+    let row_bytes = (width as usize).checked_mul(4)?;
+    let expected = row_bytes.checked_mul(height as usize)?;
+    if rgba.len() < expected {
         return None;
     }
-    let mut flipped = Vec::with_capacity(rgba.len());
+    let mut flipped = Vec::with_capacity(expected);
     for y in (0..height as usize).rev() {
         let start = y * row_bytes;
         flipped.extend_from_slice(&rgba[start..start + row_bytes]);
@@ -463,22 +524,24 @@ fn export_single_song(
 
     if options.include_audio {
         if let Some(ref audio_path) = song.audio_file_path {
-            if let Some((bytes, ext)) = extract_audio_bytes(Path::new(audio_path)) {
-                match fs::write(song_dir.join(format!("music.{ext}")), &bytes) {
+            match extract_audio_bytes(Path::new(audio_path)) {
+                Ok((bytes, ext)) => match fs::write(song_dir.join(format!("music.{ext}")), &bytes) {
                     Ok(_) => audio_saved = true,
                     Err(e) => errors.push(format!("오디오 저장 실패: {e}")),
-                }
+                },
+                Err(e) => errors.push(format!("오디오 추출 실패: {e}")),
             }
         }
     }
 
     if options.include_cover {
         if let Some(ref bundle_path) = song.cover_bundle_path {
-            if let Some(png_bytes) = extract_cover_png(Path::new(bundle_path)) {
-                match fs::write(song_dir.join("cover.png"), &png_bytes) {
+            match extract_cover_png(Path::new(bundle_path)) {
+                Ok(png_bytes) => match fs::write(song_dir.join("cover.png"), &png_bytes) {
                     Ok(_) => cover_saved = true,
                     Err(e) => errors.push(format!("커버 저장 실패: {e}")),
-                }
+                },
+                Err(e) => warnings.push(format!("커버 추출 실패: {e}")),
             }
         }
     }

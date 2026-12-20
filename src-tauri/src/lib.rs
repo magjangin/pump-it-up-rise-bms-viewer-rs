@@ -5,7 +5,7 @@ mod nx20_parser;
 mod scanner;
 mod unity_bundle;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,6 +21,12 @@ use models::{
 
 struct AppState {
     songs_by_id: Mutex<HashMap<String, SongEntry>>,
+}
+
+impl AppState {
+    fn lock_songs(&self) -> std::sync::MutexGuard<'_, HashMap<String, SongEntry>> {
+        self.songs_by_id.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 #[tauri::command]
@@ -52,7 +58,7 @@ async fn scan_library(
     let total_charts = songs.iter().map(|s| s.charts.len()).sum();
 
     {
-        let mut guard = state.songs_by_id.lock().unwrap();
+        let mut guard = state.lock_songs();
         guard.clear();
         for s in &songs {
             guard.insert(s.id.clone(), s.clone());
@@ -74,7 +80,7 @@ async fn load_song_cover(
     song_id: String,
 ) -> Result<SongDetailResponse, String> {
     let cover_path = {
-        let guard = state.songs_by_id.lock().unwrap();
+        let guard = state.lock_songs();
         let song = guard
             .get(&song_id)
             .ok_or_else(|| format!("곡을 찾을 수 없습니다: {song_id}"))?;
@@ -83,8 +89,12 @@ async fn load_song_cover(
 
     tauri::async_runtime::spawn_blocking(move || {
         let started = Instant::now();
-        let cover_data_url = cover_path.and_then(|p| {
-            scanner::extract_cover_png(Path::new(&p)).map(|png| scanner::cover_to_data_url(&png))
+        let cover_data_url = cover_path.and_then(|p| match scanner::extract_cover_png(Path::new(&p)) {
+            Ok(png) => Some(scanner::cover_to_data_url(&png)),
+            Err(e) => {
+                eprintln!("[cover] {song_id} ({p}): {e}");
+                None
+            }
         });
         Ok(SongDetailResponse {
             song_id,
@@ -103,7 +113,7 @@ async fn load_chart_detail(
     chart_name: String,
 ) -> Result<ChartDetailResponse, String> {
     let (song_title, slot) = {
-        let guard = state.songs_by_id.lock().unwrap();
+        let guard = state.lock_songs();
         let song = guard
             .get(&song_id)
             .ok_or_else(|| format!("곡을 찾을 수 없습니다: {song_id}"))?;
@@ -151,17 +161,23 @@ async fn export_songs(
     output_dir: String,
     options: ExportOptions,
 ) -> Result<ExportBatchResult, String> {
+    let out_trimmed = output_dir.trim();
+    if out_trimmed.is_empty() {
+        return Err("출력 폴더 경로가 비어 있습니다.".into());
+    }
     let songs: Vec<SongEntry> = {
-        let guard = state.songs_by_id.lock().unwrap();
+        let guard = state.lock_songs();
+        let mut seen = HashSet::new();
         song_ids
             .iter()
+            .filter(|id| seen.insert(id.as_str()))
             .filter_map(|id| guard.get(id).cloned())
             .collect()
     };
     if songs.is_empty() {
         return Err("추출할 곡이 없습니다.".into());
     }
-    let out_path = PathBuf::from(output_dir);
+    let out_path = PathBuf::from(out_trimmed);
 
     tauri::async_runtime::spawn_blocking(move || {
         scanner::export_batch(&songs, &out_path, &options)
@@ -319,19 +335,19 @@ mod tests {
         assert!(bms.contains("#BMSEDITER_PROFILE pump_it_up_rise"));
         assert!(!chart.notes.is_empty(), "파싱된 노트가 0개입니다.");
 
-        let audio = sample
+        let (audio_bytes, audio_ext) = sample
             .audio_file_path
             .as_deref()
-            .and_then(|p| scanner::extract_audio_bytes(Path::new(p)));
-        assert!(audio.is_some(), "오디오 복호화 실패: {}", sample.id);
-        let (audio_bytes, audio_ext) = audio.unwrap();
+            .ok_or_else(|| format!("오디오 경로 없음: {}", sample.id))
+            .and_then(|p| scanner::extract_audio_bytes(Path::new(p)))
+            .expect("오디오 복호화 실패");
 
-        let cover = sample
+        let cover_bytes = sample
             .cover_bundle_path
             .as_deref()
-            .and_then(|p| scanner::extract_cover_png(Path::new(p)));
-        assert!(cover.is_some(), "커버 PNG 디코딩 실패: {}", sample.id);
-        let cover_bytes = cover.unwrap();
+            .ok_or_else(|| format!("커버 경로 없음: {}", sample.id))
+            .and_then(|p| scanner::extract_cover_png(Path::new(p)))
+            .expect("커버 PNG 디코딩 실패");
 
         println!(
             "[RS 실측] 샘플 '{}' ({}개 차트) | 첫 차트 '{}' ({}키, BPM {:.2}, 노트 {} [탭 {}, 롱 {}]) | BMS {}바이트 | 오디오 {} ({}바이트) | 커버 PNG {}바이트 — {} ms",
@@ -349,5 +365,106 @@ mod tests {
             cover_bytes.len(),
             t1.elapsed().as_millis()
         );
+    }
+
+    #[test]
+    #[ignore]
+    fn test_steam_full_sweep_charts_and_assets() {
+        let steam_root = Path::new(scanner::DEFAULT_STEAM_PATH);
+        if !steam_root.is_dir() {
+            println!("Skipping Steam sweep: folder not found ({})", steam_root.display());
+            return;
+        }
+        let t0 = Instant::now();
+        let songs = scanner::scan_songs(steam_root).expect("Steam 스캔 실패");
+        let total_charts: usize = songs.iter().map(|s| s.charts.len()).sum();
+        println!(
+            "[Steam 전수] {}곡 / {}개 차트 스캔 ({} ms)",
+            songs.len(),
+            total_charts,
+            t0.elapsed().as_millis()
+        );
+
+        let mut parse_ok = 0usize;
+        let mut parse_fail: Vec<String> = Vec::new();
+        let mut merged_charts = 0usize;
+        let mut merged_total = 0usize;
+        let mut merged_samples: Vec<String> = Vec::new();
+        let mut sync_warn_charts = 0usize;
+        let mut bpm_warn_charts = 0usize;
+        let mut invalid_bpm_charts = 0usize;
+        let mut out_of_range_charts = 0usize;
+        let mut audio_ok = 0usize;
+        let mut audio_fail: Vec<String> = Vec::new();
+        let mut cover_ok = 0usize;
+        let mut cover_fail: Vec<String> = Vec::new();
+
+        for song in &songs {
+            for slot in &song.charts {
+                match scanner::load_chart(&song.id, slot) {
+                    Ok(chart) => {
+                        parse_ok += 1;
+                        let out = bms_exporter::to_bms_report(&chart, Some(&song.title));
+                        for w in &out.warnings {
+                            if w.contains("합쳤습니다") {
+                                merged_charts += 1;
+                                if let Some(num_str) = w
+                                    .split("이벤트 ")
+                                    .nth(1)
+                                    .and_then(|s| s.split('개').next())
+                                {
+                                    merged_total += num_str.parse::<usize>().unwrap_or(0);
+                                }
+                                merged_samples.push(format!("{}/{}: {w}", song.id, slot.name));
+                            } else if w.contains("어긋납니다") {
+                                sync_warn_charts += 1;
+                            } else if w.contains("BPM 변경") {
+                                bpm_warn_charts += 1;
+                            } else if w.contains("유효하지 않은 BPM") {
+                                invalid_bpm_charts += 1;
+                            } else if w.contains("11번째 이후") {
+                                out_of_range_charts += 1;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        parse_fail.push(format!("{}/{}: {}", song.id, slot.name, e));
+                    }
+                }
+            }
+            if let Some(ref p) = song.audio_file_path {
+                match scanner::extract_audio_bytes(Path::new(p)) {
+                    Ok(_) => audio_ok += 1,
+                    Err(e) => audio_fail.push(format!("{}: {e}", song.id)),
+                }
+            }
+            if let Some(ref p) = song.cover_bundle_path {
+                match scanner::extract_cover_png(Path::new(p)) {
+                    Ok(_) => cover_ok += 1,
+                    Err(e) => cover_fail.push(format!("{}: {e}", song.id)),
+                }
+            }
+        }
+
+        println!(
+            "[Steam 전수 결과] 파싱 성공 {parse_ok}/{total_charts} | 실패 {} | 병합 차트 {merged_charts} (총 {merged_total}건) | 싱크경고 {sync_warn_charts} | BPM초과 {bpm_warn_charts} | 비유효BPM {invalid_bpm_charts} | 11레인+ {out_of_range_charts} | 음원 {audio_ok}성공/{}실패 | 커버 {cover_ok}성공/{}실패 — {} ms",
+            parse_fail.len(),
+            audio_fail.len(),
+            cover_fail.len(),
+            t0.elapsed().as_millis()
+        );
+        for f in parse_fail.iter().take(20) {
+            println!("  PARSE FAIL: {f}");
+        }
+        for m in merged_samples.iter().take(20) {
+            println!("  MERGED: {m}");
+        }
+        for f in audio_fail.iter().take(10) {
+            println!("  AUDIO FAIL: {f}");
+        }
+        for f in cover_fail.iter().take(30) {
+            println!("  COVER FAIL: {f}");
+        }
+        assert!(parse_fail.is_empty(), "파싱 실패 차트 존재: {:?}", parse_fail);
     }
 }

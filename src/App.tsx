@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
@@ -73,35 +73,58 @@ export default function App() {
   const [exportResult, setExportResult] = useState<ExportBatchResult | null>(null);
 
   const [statusText, setStatusText] = useState("초기화 중...");
+  const scanReqIdRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const runScan = useCallback(async (targetPath?: string) => {
+    const reqId = ++scanReqIdRef.current;
     setScanning(true);
     setStatusText("게임 폴더 병렬 스캔 중...");
     try {
       const res = await invoke<ScanResponse>("scan_library", {
         path: targetPath ?? null,
       });
+      if (reqId !== scanReqIdRef.current) return;
       setScanInfo(res);
       setGameRoot(res.gameRoot);
       setCheckedIds(new Set());
+      setChartError(null);
       setSelectedSongId(res.songs.length > 0 ? res.songs[0].id : null);
       setStatusText(
         `스캔 완료: ${res.totalSongs}곡 / ${res.totalCharts}개 차트 (${res.durationMs} ms)`
       );
     } catch (err) {
+      if (reqId !== scanReqIdRef.current) return;
       setStatusText(`스캔 실패: ${String(err)}`);
     } finally {
-      setScanning(false);
+      if (reqId === scanReqIdRef.current) {
+        setScanning(false);
+      }
     }
   }, []);
 
   useEffect(() => {
+    let active = true;
     invoke<string>("get_default_game_path")
       .then((defPath) => {
+        if (!active) return;
         setGameRoot(defPath);
         return runScan(defPath);
       })
-      .catch((err) => setStatusText(`기본 경로 조회 실패: ${String(err)}`));
+      .catch((err) => {
+        if (active) setStatusText(`기본 경로 조회 실패: ${String(err)}`);
+      });
+    return () => {
+      active = false;
+    };
   }, [runScan]);
 
   const filteredSongs = useMemo(() => {
@@ -125,18 +148,25 @@ export default function App() {
     return scanInfo.songs.find((s) => s.id === selectedSongId) ?? null;
   }, [selectedSongId, scanInfo]);
 
+  const bmsByteLength = useMemo(() => {
+    if (!chartDetail) return 0;
+    return new TextEncoder().encode(chartDetail.bmsText).length;
+  }, [chartDetail]);
+
   // 곡 변경 시 커버 로드 + 첫 차트 자동 선택
   useEffect(() => {
     if (!selectedSong) {
       setCoverUrl(null);
       setSelectedChartName(null);
       setChartDetail(null);
+      setChartError(null);
       return;
     }
 
     let cancelled = false;
     setCoverUrl(null);
     setChartDetail(null);
+    setChartError(null);
     const firstChart = selectedSong.charts[0]?.name ?? null;
     setSelectedChartName(firstChart);
 
@@ -201,15 +231,19 @@ export default function App() {
   }, [selectedSong, selectedChartName]);
 
   const handleBrowseFolder = async () => {
-    const picked = await open({
-      directory: true,
-      multiple: false,
-      title: "PUMP IT UP RISE 게임 폴더 선택",
-      defaultPath: gameRoot || undefined,
-    });
-    if (typeof picked === "string" && picked.trim()) {
-      setGameRoot(picked);
-      await runScan(picked);
+    try {
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        title: "PUMP IT UP RISE 게임 폴더 선택",
+        defaultPath: gameRoot || undefined,
+      });
+      if (typeof picked === "string" && picked.trim()) {
+        setGameRoot(picked);
+        await runScan(picked);
+      }
+    } catch (err) {
+      setStatusText(`폴더 선택 실패: ${String(err)}`);
     }
   };
 
@@ -236,7 +270,13 @@ export default function App() {
       await navigator.clipboard.writeText(chartDetail.bmsText);
       setCopied(true);
       setStatusText("BMS 텍스트를 클립보드에 복사했습니다.");
-      setTimeout(() => setCopied(false), 1500);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1500);
     } catch (err) {
       setStatusText(`클립보드 복사 실패: ${String(err)}`);
     }
@@ -265,15 +305,22 @@ export default function App() {
   };
 
   const runBatchExport = async (targetIds: string[]) => {
+    if (exporting) return;
     if (targetIds.length === 0) {
       setStatusText("추출할 곡을 1개 이상 선택하세요.");
       return;
     }
-    const pickedDir = await open({
-      directory: true,
-      multiple: false,
-      title: "추출할 상위 폴더 선택",
-    });
+    let pickedDir: string | string[] | null;
+    try {
+      pickedDir = await open({
+        directory: true,
+        multiple: false,
+        title: "추출할 상위 폴더 선택",
+      });
+    } catch (err) {
+      setStatusText(`출력 폴더 선택 실패: ${String(err)}`);
+      return;
+    }
     if (typeof pickedDir !== "string" || !pickedDir.trim()) return;
 
     setExporting(true);
@@ -556,7 +603,7 @@ export default function App() {
                           {chartDetail.tapCount.toLocaleString()} / 롱{" "}
                           {chartDetail.holdCount.toLocaleString()}) · 길이{" "}
                           <strong>{chartDetail.durationSec.toFixed(1)}초</strong> ·{" "}
-                          {chartDetail.bmsText.length.toLocaleString()} B ({chartDetail.loadMs} ms)
+                          {bmsByteLength.toLocaleString()} B ({chartDetail.loadMs} ms)
                         </span>
                       </div>
                       {chartDetail.bmsWarnings.length > 0 && (
@@ -580,8 +627,17 @@ export default function App() {
 
           {activeTab === "raw" && (
             <div className="tab-body">
-              {chartDetail ? (
+              {loadingChart ? (
+                <div className="empty-state">
+                  <Loader2 size={22} className="spin" />
+                  <span>NX20 원문 로드 중...</span>
+                </div>
+              ) : chartDetail ? (
                 <pre className="bms-viewer">{chartDetail.rawPreviewText}</pre>
+              ) : chartError ? (
+                <div className="notice-box notice-error">
+                  {selectedChartName} 차트를 읽지 못했습니다: {chartError}
+                </div>
               ) : (
                 <div className="empty-state">선택된 차트가 없습니다.</div>
               )}
@@ -687,8 +743,8 @@ export default function App() {
                         </tr>
                       </thead>
                       <tbody>
-                        {exportResult.results.map((r) => (
-                          <tr key={r.songId}>
+                        {exportResult.results.map((r, idx) => (
+                          <tr key={`${r.songId}-${idx}`}>
                             <td>{r.songId}</td>
                             <td>{r.bmsSaved}개</td>
                             <td>{r.audioSaved ? "O" : "-"}</td>
