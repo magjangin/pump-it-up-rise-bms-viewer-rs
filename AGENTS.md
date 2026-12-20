@@ -4,7 +4,7 @@
 기존 .NET/Avalonia 앱(`H:\source\repos\pump-it-up-rise-bms-viewer`)을 Rust 네이티브 백엔드와 React 다크 모드 UI로 100% 이식했다.
 
 ## 대상 경로 & 포맷
-- **기본 탐색 경로:** `H:\pump it up hwa` 우선(없으면 `H:\steam\steamapps\common\PUMP IT UP RISE`)
+- **기본 탐색 경로:** `H:\pump it up hwa` 우선(없으면 `H:\steam\steamapps\common\PUMP IT UP RISE`, Steam Build `27467199`, LastUpdated `2026-12-18`, `AutoUpdateBehavior=0` 미고정)
 - **스캔 구조:** `PUMP IT UP RISE_Data\DataAssets` 해시 집합을 1회 로드하고 `StreamingAssets\aa\StandaloneWindows64\preview_assets_*` 디렉터리를 `rayon`으로 병렬 스캔 (`Single` / `HalfDouble` / `Double` × Lv.1~28).
 - **복호화 (`src-tauri/src/crypto.rs`):** `SHA256(prefix + key)` 대문자 HEX(`STEP`, `AUDIO`) 매핑 + `SecurityPlayerPrefs` 호환 PBKDF2-HMAC-SHA1(1000회, Salt `7154828076139744524i64.to_le_bytes()`) → AES-256-CBC / PKCS7 복호화.
 - **NX20 파서 (`src-tauri/src/nx20_parser.rs`):** `"NX20"` 헤더, 메타, 블록/디비전, division 메타데이터(`nDivMeta`개 × 8바이트 `(key, val)` 쌍 건너뛰기·기록), RLE 빈 줄(`0x80`), 탭/홀드(`LongStart=4`, `LongMiddle=8`, `LongEnd=12`) 및 미종료 홀드 처리. 레인 수(1~64)·개수 음수/오버플로·비유한(`NaN`/`Infinity`) 값 검증 포함.
