@@ -45,7 +45,7 @@ pub fn get_hash_str(prefix: &str, origin_str: &str) -> String {
 
 /// AES-256-CBC / PKCS7 복호화
 pub fn decrypt_bytes(encrypted: &[u8]) -> Result<Vec<u8>, String> {
-    if encrypted.is_empty() || encrypted.len() % 16 != 0 {
+    if encrypted.is_empty() || !encrypted.len().is_multiple_of(16) {
         return Err(format!(
             "암호화 데이터 크기가 AES 블록(16B) 배수가 아닙니다: {}B",
             encrypted.len()

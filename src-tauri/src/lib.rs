@@ -196,8 +196,8 @@ fn save_text_file(path: String, content: String) -> Result<usize, String> {
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
     let p = Path::new(&path);
-    if !p.exists() {
-        return Err(format!("경로가 존재하지 않습니다: {path}"));
+    if !p.is_dir() {
+        return Err(format!("유효한 폴더 경로가 아닙니다: {path}"));
     }
     Command::new("explorer")
         .arg(p)

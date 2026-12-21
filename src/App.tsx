@@ -27,6 +27,8 @@ import type {
 type ActiveTab = "bms" | "raw" | "export";
 type ModeFilter = "ALL" | "Single" | "HalfDouble" | "Double";
 
+const textEncoder = new TextEncoder();
+
 function modeShortLabel(mode: string): string {
   if (mode === "Single") return "S";
   if (mode === "HalfDouble") return "HD";
@@ -97,6 +99,7 @@ export default function App() {
       setGameRoot(res.gameRoot);
       setCheckedIds(new Set());
       setChartError(null);
+      setSelectedChartName(null);
       setSelectedSongId(res.songs.length > 0 ? res.songs[0].id : null);
       setStatusText(
         `스캔 완료: ${res.totalSongs}곡 / ${res.totalCharts}개 차트 (${res.durationMs} ms)`
@@ -148,18 +151,26 @@ export default function App() {
     return scanInfo.songs.find((s) => s.id === selectedSongId) ?? null;
   }, [selectedSongId, scanInfo]);
 
+  const effectiveChartName = useMemo(() => {
+    if (!selectedSong) return null;
+    if (selectedChartName && selectedSong.charts.some((c) => c.name === selectedChartName)) {
+      return selectedChartName;
+    }
+    return selectedSong.charts[0]?.name ?? null;
+  }, [selectedSong, selectedChartName]);
+
   const bmsByteLength = useMemo(() => {
     if (!chartDetail) return 0;
-    return new TextEncoder().encode(chartDetail.bmsText).length;
+    return textEncoder.encode(chartDetail.bmsText).length;
   }, [chartDetail]);
 
-  // 곡 변경 시 커버 로드 + 첫 차트 자동 선택
+  // 곡 변경 시 커버 로드
   useEffect(() => {
     if (!selectedSong) {
       setCoverUrl(null);
-      setSelectedChartName(null);
       setChartDetail(null);
       setChartError(null);
+      setLoadingCover(false);
       return;
     }
 
@@ -167,8 +178,6 @@ export default function App() {
     setCoverUrl(null);
     setChartDetail(null);
     setChartError(null);
-    const firstChart = selectedSong.charts[0]?.name ?? null;
-    setSelectedChartName(firstChart);
 
     if (selectedSong.hasCover) {
       setLoadingCover(true);
@@ -193,19 +202,20 @@ export default function App() {
 
   // 차트 변경 시 복호화 + NX20 + BMS 변환
   useEffect(() => {
-    if (!selectedSong || !selectedChartName) {
+    if (!selectedSong || !effectiveChartName) {
       setChartDetail(null);
+      setLoadingChart(false);
       return;
     }
 
     let cancelled = false;
     setLoadingChart(true);
     setChartError(null);
-    setStatusText(`${selectedSong.id} / ${selectedChartName} 복호화 및 BMS 변환 중...`);
+    setStatusText(`${selectedSong.id} / ${effectiveChartName} 복호화 및 BMS 변환 중...`);
 
     invoke<ChartDetailResponse>("load_chart_detail", {
       songId: selectedSong.id,
-      chartName: selectedChartName,
+      chartName: effectiveChartName,
     })
       .then((res) => {
         if (cancelled) return;
@@ -228,7 +238,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedSong, selectedChartName]);
+  }, [selectedSong, effectiveChartName]);
 
   const handleBrowseFolder = async () => {
     try {
@@ -367,7 +377,7 @@ export default function App() {
             onChange={(e) => setGameRoot(e.target.value)}
             placeholder="PUMP IT UP RISE 게임 루트 폴더 경로"
             onKeyDown={(e) => {
-              if (e.key === "Enter") runScan(gameRoot);
+              if (e.key === "Enter" && !scanning) runScan(gameRoot);
             }}
           />
           <button className="btn" onClick={handleBrowseFolder} disabled={scanning}>
@@ -444,7 +454,12 @@ export default function App() {
                 <div
                   key={song.id}
                   className={`song-row ${isSelected ? "selected" : ""}`}
-                  onClick={() => setSelectedSongId(song.id)}
+                  onClick={() => {
+                    if (song.id !== selectedSongId) {
+                      setSelectedChartName(null);
+                      setSelectedSongId(song.id);
+                    }
+                  }}
                 >
                   <input
                     type="checkbox"
@@ -568,7 +583,7 @@ export default function App() {
                   <div className="chart-bar">
                     <div className="chart-chips">
                       {selectedSong.charts.map((slot) => {
-                        const isActive = slot.name === selectedChartName;
+                        const isActive = slot.name === effectiveChartName;
                         return (
                           <button
                             key={slot.name}
@@ -613,7 +628,7 @@ export default function App() {
                     </>
                   ) : chartError ? (
                     <div className="notice-box notice-error">
-                      {selectedChartName} 차트를 읽지 못했습니다: {chartError}
+                      {effectiveChartName} 차트를 읽지 못했습니다: {chartError}
                     </div>
                   ) : (
                     <div className="empty-state">차트를 선택하세요.</div>
@@ -636,7 +651,7 @@ export default function App() {
                 <pre className="bms-viewer">{chartDetail.rawPreviewText}</pre>
               ) : chartError ? (
                 <div className="notice-box notice-error">
-                  {selectedChartName} 차트를 읽지 못했습니다: {chartError}
+                  {effectiveChartName} 차트를 읽지 못했습니다: {chartError}
                 </div>
               ) : (
                 <div className="empty-state">선택된 차트가 없습니다.</div>

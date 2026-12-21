@@ -148,7 +148,7 @@ impl<'a> BinReader<'a> {
         if self
             .pos
             .checked_add(n)
-            .map_or(true, |end| end > self.data.len())
+            .is_none_or(|end| end > self.data.len())
         {
             return Err(format!(
                 "바이너리 EOF: pos={} need={} len={}",
@@ -356,7 +356,7 @@ impl UnityBundle {
         let info_at_end = (flags & 0x80) != 0;
 
         let (info_bytes_compressed, blocks_start) = if info_at_end {
-            if raw.len() < comp_info_size {
+            if raw.len() < comp_info_size || raw.len() - comp_info_size < header_end {
                 return Err("번들 블록 정보 영역이 잘렸습니다.".into());
             }
             (&raw[raw.len() - comp_info_size..], header_end)
@@ -410,7 +410,7 @@ impl UnityBundle {
             }
         }
         for (u_sz, c_sz, b_comp) in blocks {
-            if cur.checked_add(c_sz).map_or(true, |end| end > raw.len()) {
+            if cur.checked_add(c_sz).is_none_or(|end| end > raw.len()) {
                 return Err("번들 데이터 블록이 잘렸습니다.".into());
             }
             let slice = &raw[cur..cur + c_sz];
@@ -521,8 +521,8 @@ impl AssetValue {
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             AssetValue::Int(v) => Some(*v),
-            AssetValue::UInt(v) => Some(*v as i64),
-            AssetValue::Float(v) => Some(*v as i64),
+            AssetValue::UInt(v) => i64::try_from(*v).ok(),
+            AssetValue::Float(v) if v.is_finite() => Some(*v as i64),
             _ => None,
         }
     }

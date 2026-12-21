@@ -87,7 +87,7 @@ pub fn parse(song_id: &str, chart_name: &str, data: &[u8]) -> Result<ParsedChart
     if n_meta < 0
         || (n_meta as usize)
             .checked_mul(8)
-            .map_or(true, |need| need > r.remaining())
+            .is_none_or(|need| need > r.remaining())
     {
         return Err(format!("유효하지 않은 메타데이터 개수입니다: {n_meta}"));
     }
@@ -145,7 +145,7 @@ pub fn parse(song_id: &str, chart_name: &str, data: &[u8]) -> Result<ParsedChart
             if n_div_meta < 0
                 || (n_div_meta as usize)
                     .checked_mul(8)
-                    .map_or(true, |need| need > r.remaining())
+                    .is_none_or(|need| need > r.remaining())
             {
                 return Err(format!(
                     "유효하지 않은 division 메타데이터 개수입니다: {n_div_meta}"
@@ -214,6 +214,11 @@ pub fn parse(song_id: &str, chart_name: &str, data: &[u8]) -> Result<ParsedChart
                 let row_f = row as f64;
                 let row_sec = (ms_start + row_f * ms_per_line) / 1000.0;
                 let row_beat = cur_measure_beat + (row_f * eff_bpl) / 4.0;
+                if !row_sec.is_finite() || !row_beat.is_finite() {
+                    return Err(format!(
+                        "유효하지 않은 노트 시간 계산 결과입니다 (row={row}, msStart={ms_start}, msPerLine={ms_per_line})"
+                    ));
+                }
 
                 let first = r.read_u32()?;
                 if (first & 0xFF) == 0x80 {
@@ -449,6 +454,20 @@ mod tests {
         let chart = parse("p", "S1", &make_nx20(5, &[], vec![inf_bpm])).unwrap();
         assert_eq!(chart.initial_bpm, 120.0);
         assert!(chart.notes[0].time_sec.is_finite());
+
+        // 극단적 finite f32 값도 f64 범위에서 비유한 값 없이 안전하게 파싱되는지 확인
+        let mut extreme_finite = Vec::new();
+        push_div(
+            &mut extreme_finite,
+            f32::MAX,
+            f32::from_bits(1),
+            f32::MAX,
+            &[],
+            &[&[0, 0, 0, 0, 0], &[1, 0, 0, 0, 0]],
+        );
+        let chart = parse("p", "S1", &make_nx20(5, &[], vec![extreme_finite])).unwrap();
+        assert!(chart.notes[0].time_sec.is_finite());
+        assert!(chart.notes[0].measure_beat.is_finite());
 
         // checked_add EOF 검사
         let mut r = LeReader::new(&[1, 2, 3]);

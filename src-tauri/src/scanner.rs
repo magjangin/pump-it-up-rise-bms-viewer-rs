@@ -59,9 +59,10 @@ pub fn scan_songs(game_root: &Path) -> Result<Vec<SongEntry>, String> {
                 continue;
             }
         }
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !name.to_ascii_lowercase().ends_with(".meta") {
-            existing_hashes.insert(name.to_ascii_uppercase());
+        let mut name = entry.file_name().to_string_lossy().into_owned();
+        name.make_ascii_uppercase();
+        if !name.ends_with(".META") {
+            existing_hashes.insert(name);
         }
     }
 
@@ -263,40 +264,40 @@ pub fn extract_cover_png(bundle_path: &Path) -> Result<Vec<u8>, String> {
     if width == 0 || height == 0 || width > MAX_TEXTURE_DIM || height > MAX_TEXTURE_DIM {
         return Err(format!("지원 범위를 벗어난 텍스처 크기: {width}x{height}"));
     }
-    let fmt = tex
-        .get("m_TextureFormat")
-        .and_then(AssetValue::as_i64)
-        .ok_or("m_TextureFormat 누락")? as i32;
+    let fmt = i32::try_from(
+        tex.get("m_TextureFormat")
+            .and_then(AssetValue::as_i64)
+            .ok_or("m_TextureFormat 누락")?,
+    )
+    .map_err(|_| "유효하지 않은 Texture2D 포맷")?;
 
-    let mut img_bytes = tex
-        .get("image data")
-        .and_then(AssetValue::as_bytes)
-        .map(|b| b.to_vec())
-        .unwrap_or_default();
-
-    if img_bytes.is_empty() {
-        if let Some(sd) = tex.get("m_StreamData") {
-            let offset = sd.get("offset").and_then(AssetValue::as_u64).unwrap_or(0);
-            let size = sd.get("size").and_then(AssetValue::as_u64).unwrap_or(0);
-            let path = sd.get("path").and_then(AssetValue::as_str).unwrap_or("");
-            if size > 0 {
-                if let Some(res) = bundle.find_resource_bytes(path, offset, size) {
-                    img_bytes = res.to_vec();
+    let img_bytes: &[u8] = match tex.get("image data").and_then(AssetValue::as_bytes) {
+        Some(b) if !b.is_empty() => b,
+        _ => tex
+            .get("m_StreamData")
+            .and_then(|sd| {
+                let offset = sd.get("offset").and_then(AssetValue::as_u64).unwrap_or(0);
+                let size = sd.get("size").and_then(AssetValue::as_u64).unwrap_or(0);
+                let path = sd.get("path").and_then(AssetValue::as_str).unwrap_or("");
+                if size > 0 {
+                    bundle.find_resource_bytes(path, offset, size)
+                } else {
+                    None
                 }
-            }
-        }
-    }
+            })
+            .unwrap_or(&[]),
+    };
     if img_bytes.is_empty() {
         return Err("Texture2D 이미지 데이터가 비어 있습니다.".into());
     }
 
-    let rgba = decode_unity_texture(&img_bytes, width, height, fmt).ok_or_else(|| {
+    let mut rgba = decode_unity_texture(img_bytes, width, height, fmt).ok_or_else(|| {
         format!(
             "텍스처 디코딩 실패 (format={fmt}, {width}x{height}, {}B)",
             img_bytes.len()
         )
     })?;
-    encode_flipped_png(&rgba, width as u32, height as u32)
+    encode_flipped_png(&mut rgba, width as u32, height as u32)
         .ok_or_else(|| format!("PNG 인코딩 실패 ({width}x{height})"))
 }
 
@@ -305,8 +306,17 @@ pub fn cover_to_data_url(png_bytes: &[u8]) -> String {
     format!("data:image/png;base64,{b64}")
 }
 
-fn u32_bgra_to_rgba(pixels: &[u32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(pixels.len() * 4);
+fn alloc_u32_buf(count: usize) -> Option<Vec<u32>> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(count).ok()?;
+    buf.resize(count, 0);
+    Some(buf)
+}
+
+fn u32_bgra_to_rgba(pixels: &[u32]) -> Option<Vec<u8>> {
+    let byte_len = pixels.len().checked_mul(4)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(byte_len).ok()?;
     for &p in pixels {
         let b = (p & 0xFF) as u8;
         let g = ((p >> 8) & 0xFF) as u8;
@@ -314,7 +324,7 @@ fn u32_bgra_to_rgba(pixels: &[u32]) -> Vec<u8> {
         let a = ((p >> 24) & 0xFF) as u8;
         out.extend_from_slice(&[r, g, b, a]);
     }
-    out
+    Some(out)
 }
 
 fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec<u8>> {
@@ -326,8 +336,9 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
             if data.len() < byte_len {
                 return None;
             }
-            let mut out = Vec::with_capacity(count.checked_mul(4)?);
-            for chunk in data[..byte_len].chunks_exact(3) {
+            let mut out = Vec::new();
+            out.try_reserve_exact(count.checked_mul(4)?).ok()?;
+            for chunk in data[..byte_len].as_chunks::<3>().0 {
                 out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
             }
             Some(out)
@@ -346,8 +357,9 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
             if data.len() < byte_len {
                 return None;
             }
-            let mut out = Vec::with_capacity(byte_len);
-            for c in data[..byte_len].chunks_exact(4) {
+            let mut out = Vec::new();
+            out.try_reserve_exact(byte_len).ok()?;
+            for c in data[..byte_len].as_chunks::<4>().0 {
                 out.extend_from_slice(&[c[1], c[2], c[3], c[0]]);
             }
             Some(out)
@@ -358,78 +370,83 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
             if data.len() < byte_len {
                 return None;
             }
-            let mut out = Vec::with_capacity(byte_len);
-            for c in data[..byte_len].chunks_exact(4) {
+            let mut out = Vec::new();
+            out.try_reserve_exact(byte_len).ok()?;
+            for c in data[..byte_len].as_chunks::<4>().0 {
                 out.extend_from_slice(&[c[2], c[1], c[0], c[3]]);
             }
             Some(out)
         }
         // DXT1 (BC1)
         10 => {
-            let mut buf = vec![0u32; count];
+            let mut buf = alloc_u32_buf(count)?;
             texture2ddecoder::decode_bc1(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
+            u32_bgra_to_rgba(&buf)
         }
         // DXT5 (BC3)
         12 => {
-            let mut buf = vec![0u32; count];
+            let mut buf = alloc_u32_buf(count)?;
             texture2ddecoder::decode_bc3(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
+            u32_bgra_to_rgba(&buf)
         }
         // BC7
         25 => {
-            let mut buf = vec![0u32; count];
+            let mut buf = alloc_u32_buf(count)?;
             texture2ddecoder::decode_bc7(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
+            u32_bgra_to_rgba(&buf)
         }
         // ETC_RGB4
         34 => {
-            let mut buf = vec![0u32; count];
+            let mut buf = alloc_u32_buf(count)?;
             texture2ddecoder::decode_etc1(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
+            u32_bgra_to_rgba(&buf)
         }
         // ETC2_RGB
         45 => {
-            let mut buf = vec![0u32; count];
+            let mut buf = alloc_u32_buf(count)?;
             texture2ddecoder::decode_etc2_rgb(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
+            u32_bgra_to_rgba(&buf)
         }
         // ETC2_RGBA8
         47 => {
-            let mut buf = vec![0u32; count];
+            let mut buf = alloc_u32_buf(count)?;
             texture2ddecoder::decode_etc2_rgba8(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
+            u32_bgra_to_rgba(&buf)
         }
         // ASTC_4x4 (48) / ASTC_6x6 (50) / ASTC_8x8 (52)
         48 => {
-            let mut buf = vec![0u32; count];
+            let mut buf = alloc_u32_buf(count)?;
             texture2ddecoder::decode_astc_4_4(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
+            u32_bgra_to_rgba(&buf)
         }
         50 => {
-            let mut buf = vec![0u32; count];
+            let mut buf = alloc_u32_buf(count)?;
             texture2ddecoder::decode_astc_6_6(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
+            u32_bgra_to_rgba(&buf)
         }
         52 => {
-            let mut buf = vec![0u32; count];
+            let mut buf = alloc_u32_buf(count)?;
             texture2ddecoder::decode_astc_8_8(data, w, h, &mut buf).ok()?;
-            Some(u32_bgra_to_rgba(&buf))
+            u32_bgra_to_rgba(&buf)
         }
         _ => None,
     }
 }
 
-fn encode_flipped_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+fn encode_flipped_png(rgba: &mut [u8], width: u32, height: u32) -> Option<Vec<u8>> {
     let row_bytes = (width as usize).checked_mul(4)?;
     let expected = row_bytes.checked_mul(height as usize)?;
     if rgba.len() < expected {
         return None;
     }
-    let mut flipped = Vec::with_capacity(expected);
-    for y in (0..height as usize).rev() {
-        let start = y * row_bytes;
-        flipped.extend_from_slice(&rgba[start..start + row_bytes]);
+    let img = &mut rgba[..expected];
+    let mut top = 0usize;
+    let mut bottom = height as usize;
+    while top + 1 < bottom {
+        bottom -= 1;
+        let (head, tail) = img.split_at_mut(bottom * row_bytes);
+        head[top * row_bytes..(top + 1) * row_bytes].swap_with_slice(&mut tail[..row_bytes]);
+        top += 1;
     }
     let mut out = Vec::new();
     {
@@ -437,7 +454,7 @@ fn encode_flipped_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
         enc.set_color(png::ColorType::Rgba);
         enc.set_depth(png::BitDepth::Eight);
         let mut writer = enc.write_header().ok()?;
-        writer.write_image_data(&flipped).ok()?;
+        writer.write_image_data(img).ok()?;
     }
     Some(out)
 }
@@ -461,10 +478,7 @@ pub fn sanitize_file_name(name: &str) -> String {
     if s.chars().count() > 120 {
         s = s.chars().take(120).collect();
     }
-    s = s
-        .trim()
-        .trim_end_matches(|c: char| c == '.' || c == ' ')
-        .to_string();
+    s = s.trim().trim_end_matches(['.', ' ']).to_string();
     if s.is_empty() {
         s = "untitled".to_string();
     }

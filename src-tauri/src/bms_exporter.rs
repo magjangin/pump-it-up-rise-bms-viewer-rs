@@ -37,6 +37,7 @@ fn is_valid_bpm(bpm: f64) -> bool {
 
 /// 한 마디 라인에 시도하는 해상도. 192에서 칸이 겹치면 384 → 768 순으로 세분화한다.
 const GRID_RESOLUTIONS: [usize; 3] = [192, 384, 768];
+const MAX_GRID_RES: usize = 768;
 /// 마디 배정(어느 마디에 속하는지)은 기존과 같이 1/192 마디 반올림으로 결정한다.
 const BASE_TICKS: i64 = 192;
 /// 마디 0보다 이만큼(1/384 마디) 이상 앞선 이벤트가 있으면 리드인 마디를 추가한다.
@@ -241,12 +242,18 @@ fn resolve_line<'a>(events: &'a [GridEvent<'a>]) -> (usize, Vec<(usize, &'a str)
             if exact_only && !exact(res) {
                 continue;
             }
-            let ticks: Vec<usize> = evs.iter().map(|e| tick_at(e.pos, res)).collect();
-            let mut seen = vec![false; res];
-            if ticks
-                .iter()
-                .all(|&t| !std::mem::replace(&mut seen[t], true))
-            {
+            let mut seen = [false; MAX_GRID_RES];
+            let mut ticks = Vec::with_capacity(evs.len());
+            let mut ok = true;
+            for e in &evs {
+                let t = tick_at(e.pos, res);
+                if std::mem::replace(&mut seen[t], true) {
+                    ok = false;
+                    break;
+                }
+                ticks.push(t);
+            }
+            if ok {
                 let slots = ticks.into_iter().zip(evs.iter().map(|e| e.code)).collect();
                 return (res, slots, 0);
             }
@@ -266,7 +273,7 @@ fn resolve_line<'a>(events: &'a [GridEvent<'a>]) -> (usize, Vec<(usize, &'a str)
             .cmp(&rank(b.kind))
             .then(tick_at(a.pos, finest).cmp(&tick_at(b.pos, finest)))
     });
-    let mut taken = vec![false; finest];
+    let mut taken = [false; MAX_GRID_RES];
     let mut slots: Vec<(usize, &'a str)> = Vec::with_capacity(order.len());
     let mut lost = 0;
     for e in order {
@@ -471,8 +478,10 @@ mod tests {
     use super::*;
     use crate::nx20_parser;
 
+    type ReadBackEvent = (String, f64, f64, String);
+
     /// 테스트용 최소 BMS 리더: (#BPM, #BMSEDITER_OFFSET ms, [(채널, 차트 초, 마디 위치, 코드)])
-    fn read_back(text: &str) -> (f64, f64, Vec<(String, f64, f64, String)>) {
+    fn read_back(text: &str) -> (f64, f64, Vec<ReadBackEvent>) {
         let mut initial = 120.0;
         let mut offset = 0.0;
         let mut defs: HashMap<String, f64> = HashMap::new();
