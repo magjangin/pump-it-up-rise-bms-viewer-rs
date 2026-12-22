@@ -32,7 +32,8 @@ It is a port of `pump-it-up-rise-bms-viewer` (built with .NET + Avalonia) to **T
 - **Headers and file names:** newlines and control characters in BMS `#TITLE` become spaces. In file names, forbidden characters (`<>:"/\|?*`) and control characters become `_`, names are cut to 120 characters and trailing spaces/dots are removed. `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9` and `LPT1`–`LPT9` (any case, with or without extension) get a `_`, and duplicate names within one export get a number.
 
 ## Known Limitations
-- Jumps in `msStart` between divisions that the BPM model does not explain (stops or delays) are not converted to BMS STOPs. Notes after them may be off by the amount shown in the warning.
+- Rests and overlaps between blocks are written as empty beats and BPM changes, so notes keep their in-game time. Notes sit on 1/768-measure slots, so in very slow sections they can be off by one slot.
+- Decoration notes that the game does not judge, and item/special cells, are not written to the BMS. The raw preview ends with how many were left out.
 - Notes on lanes beyond the 10th (lanes without a BMS channel) are not written; only their count is shown as a warning.
 - Events moved by 1/768 measure differ from their true position by up to about 1/768 measure (about 2.6 ms at 120 BPM).
 - If there are more than 255 distinct BPM values, the extra changes are not written; only a warning is shown.

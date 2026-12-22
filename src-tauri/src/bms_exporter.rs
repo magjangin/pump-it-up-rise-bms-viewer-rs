@@ -80,7 +80,7 @@ fn lead_in_measures(min_beat: f64) -> f64 {
 }
 
 /// BMS 차트 시간(초): 마디 0 = 0초, `initial_bpm`에서 시작해 `changes`(마디, BPM) 순서로 적분한다.
-fn chart_seconds_at(beat: f64, initial_bpm: f64, changes: &[(f64, f64)]) -> f64 {
+pub(crate) fn chart_seconds_at(beat: f64, initial_bpm: f64, changes: &[(f64, f64)]) -> f64 {
     let mut sec = 0.0;
     let mut cur_beat = 0.0;
     let mut cur_bpm = if is_valid_bpm(initial_bpm) {
@@ -523,21 +523,21 @@ mod tests {
         (initial, offset, events)
     }
 
-    /// NX20 테스트 바이트: divs = [(msStart, bpm, beatPerLine, rows)], row = 레인별 attr (0 = 빈 칸)
+    /// NX20 테스트 바이트: divs = 블록마다 하나씩 [(msStart, bpm, beatPerLine, rows)], row = 레인별 attr (0 = 빈 칸)
     fn nx20(n_lanes: i32, divs: &[(f32, f32, f32, Vec<Vec<u8>>)]) -> Vec<u8> {
         let mut b = Vec::new();
         b.extend_from_slice(b"NX20");
-        for v in [1i32, n_lanes, 0, 0, 1] {
+        for v in [1i32, n_lanes, 0, 0, divs.len() as i32] {
             b.extend_from_slice(&v.to_le_bytes());
         }
-        b.extend_from_slice(&[0u8; 4]);
-        b.extend_from_slice(&0i32.to_le_bytes());
-        b.extend_from_slice(&(divs.len() as i32).to_le_bytes());
         for (ms, bpm, bpl, rows) in divs {
+            b.extend_from_slice(&[0u8; 4]);
+            b.extend_from_slice(&0i32.to_le_bytes());
+            b.extend_from_slice(&1i32.to_le_bytes());
             for f in [*ms, *bpm, *bpl, 0.0, 1.0] {
                 b.extend_from_slice(&f.to_le_bytes());
             }
-            b.extend_from_slice(&[4, 4, 0, 0]);
+            b.extend_from_slice(&[(1.0 / bpl).round() as u8, 4, 0, 0]);
             b.extend_from_slice(&0i32.to_le_bytes());
             b.extend_from_slice(&(rows.len() as i32).to_le_bytes());
             for row in rows {
@@ -554,9 +554,9 @@ mod tests {
         b
     }
 
-    const TAP: u8 = 1;
-    const START: u8 = 5;
-    const END: u8 = 13;
+    const TAP: u8 = 0x43;
+    const START: u8 = 0x47;
+    const END: u8 = 0x4F;
 
     #[test]
     fn offset_follows_first_division_and_fine_rows_survive() {
@@ -596,9 +596,9 @@ mod tests {
     }
 
     #[test]
-    fn division_gap_is_reported_as_sync_warning() {
+    fn block_gap_becomes_a_rest_without_warning() {
         let row = |a: u8| vec![a, 0, 0, 0, 0];
-        // 두 번째 division이 BPM 모델(2초 뒤)보다 0.5초 늦게 시작 → 정지 구간, 경고
+        // 두 번째 블록이 앞 블록이 끝난 뒤(2초) 0.5초 쉬고 시작 → 한 박자 쉼
         let data = nx20(
             5,
             &[
@@ -609,11 +609,9 @@ mod tests {
         let chart = nx20_parser::parse("p", "S10", &data).unwrap();
         let out = to_bms_report(&chart, None);
         assert!(!out.text.contains("#BMSEDITER_OFFSET"));
-        assert!(
-            out.warnings.iter().any(|w| w.contains("어긋납니다")),
-            "{:?}",
-            out.warnings
-        );
+        assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+        let (_, _, events) = read_back(&out.text);
+        assert!(events.iter().any(|(_, sec, _, _)| (sec - 2.5).abs() < 1e-6));
     }
 
     #[test]

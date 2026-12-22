@@ -3,6 +3,7 @@ mod crypto;
 mod models;
 mod nx20_parser;
 mod scanner;
+mod step_timeline;
 mod unity_bundle;
 
 use std::collections::{HashMap, HashSet};
