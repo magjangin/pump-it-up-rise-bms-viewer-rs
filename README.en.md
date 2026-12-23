@@ -22,11 +22,11 @@ It is a port of `pump-it-up-rise-bms-viewer` (built with .NET + Avalonia) to **T
 - Channels: 1P 5 keys `16`, `11`, `12`, `13`, `14` / 2P 5 keys `26`, `21`, `22`, `23`, `24`
 - `#WAV01` tap, `#WAV02` hold_start, `#WAV03` hold_end
 - BPM changes use `#BPM01`..`#BPMFF`
-- Notes are placed at 192 ticks per measure, then reduced by the greatest common divisor.
+- Notes are placed at 768 ticks per measure, then reduced by the greatest common divisor.
 
 ## BMS Output Rules
 - **Offset:** The first division's `msStart` (the time the parser uses as measure 0) is taken as the audio time where measure 0 starts (same as the parser's time model). Calling that time `T0` seconds, `#BMSEDITER_OFFSET <-T0×1000>` (ms, up to 4 decimals, omitted when 0) is written right below `#BMSEDITER_PROFILE`. The editor treats chart time = audio time + ms/1000, so chart time − audio time is the same for every note. If notes come before measure 0, whole lead-in measures are added and folded into the offset.
-- **Collisions:** events that land on the same channel and slot are never overwritten. Only a measure line that collides, or whose positions 192 divisions would round, is refined to 384 or 768 divisions; if they still collide at 768 (simultaneous notes, hold end = next hold start), the hold end marker stays in place and the other event moves to a free slot 1/768 measure away. Only when no slot is free are events merged, and the count is shown as a warning.
+- **Collisions:** events that land on the same channel and slot are never overwritten. If they collide (simultaneous notes, hold end = next hold start), the hold end marker stays in place and the other event moves to a free slot 1/768 measure away. Only when no slot is free are events merged, and the count is shown as a warning.
 - **Sync check:** for each note, the chart time from the BPM model is compared with the audio time from the NX20 `msStart`; if any note is off by more than 5 ms (e.g. a stop or delay between divisions), the count and the largest difference are shown as a warning.
 - **BPM table:** values equal to 1e-6 are merged and written as `#BPM01`..`#BPMFF` (255 entries). Changes that do not fit are counted in a warning.
 - **Warnings and errors:** conversion warnings (and cover extraction failures) appear in the yellow box on the BMS tab and in the export log; charts or audio that failed to load appear in a red box and the status bar with the reason.

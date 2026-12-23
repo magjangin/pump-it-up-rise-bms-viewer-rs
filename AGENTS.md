@@ -8,7 +8,7 @@
 - **스캔 구조:** `PUMP IT UP RISE_Data\DataAssets` 해시 집합을 1회 로드하고 `StreamingAssets\aa\StandaloneWindows64\preview_assets_*` 디렉터리를 `rayon`으로 병렬 스캔 (`Single` / `HalfDouble` / `Double` × Lv.1~28).
 - **복호화 (`src-tauri/src/crypto.rs`):** `SHA256(prefix + key)` 대문자 HEX(`STEP`, `AUDIO`) 매핑 + `SecurityPlayerPrefs` 호환 PBKDF2-HMAC-SHA1(1000회, Salt `7154828076139744524i64.to_le_bytes()`) → AES-256-CBC / PKCS7 복호화.
 - **NX20 파서 (`src-tauri/src/nx20_parser.rs`):** `"NX20"` 헤더, 메타, 블록/디비전, division 메타데이터(`nDivMeta`개 × 8바이트 `(key, val)` 쌍 건너뛰기·기록), RLE 빈 줄(`0x80`), 탭/홀드(`LongStart=4`, `LongMiddle=8`, `LongEnd=12`) 및 미종료 홀드 처리. 레인 수(1~64)·개수 음수/오버플로·비유한(`NaN`/`Infinity`) 값 검증 포함 (`row_sec`/`row_beat` 비유한 가드 포함).
-- **BMS 역변환 (`src-tauri/src/bms_exporter.rs`):** `#BMSEDITER_PROFILE pump_it_up_rise`, 1P 5키(`16, 11, 12, 13, 14`), 2P 5키(`26, 21, 22, 23, 24`), `#WAV01` tap / `#WAV02` hold_start / `#WAV03` hold_end, `#BPM01`..`#BPMFF` 변속 + GCD 최소 분모 축약(192 ticks/measure); 첫 division `msStart` 기준 `#BMSEDITER_OFFSET`, 겹치거나 반올림되는 줄은 384/768로 세분화해 덮어쓰지 않음 — README "BMS 출력 규칙" 참고. `#TITLE` 개행·제어문자 치환, 비유한/0 이하 BPM 필터링, 스택 기반 충돌 체크(`[false; 768]`) 및 무할당 `EventGrid` 적용.
+- **BMS 역변환 (`src-tauri/src/bms_exporter.rs`):** `#BMSEDITER_PROFILE pump_it_up_rise`, 1P 5키(`16, 11, 12, 13, 14`), 2P 5키(`26, 21, 22, 23, 24`), `#WAV01` tap / `#WAV02` hold_start / `#WAV03` hold_end, `#BPM01`..`#BPMFF` 변속 + GCD 최소 분모 축약(768 ticks/measure); 첫 division `msStart` 기준 `#BMSEDITER_OFFSET`, 한 마디 768분할에 놓고 겹치면 이웃 칸으로 옮겨 덮어쓰지 않음 — README "BMS 출력 규칙" 참고. `#TITLE` 개행·제어문자 치환, 비유한/0 이하 BPM 필터링, 스택 기반 충돌 체크(`[false; 768]`) 및 무할당 `EventGrid` 적용.
 - **커버 디코딩 (`src-tauri/src/unity_bundle.rs`, `scanner.rs`):** `preview_assets_*` 안의 `preview*.bundle`(`previewvideo_` 제외) 중 최대 크기 번들 선택(일부 곡의 ~1KB 스텁 `preview_*.bundle` 대신 `preview1_*.bundle` 자동 폴백) → UnityFS(LZ4/LZMA, checked 오프셋·끝단 블록 정보 중첩 가드·TypeTree 깊이 128/0바이트 배열 가드) 번들에서 `Texture2D`(최대 16384×16384, `m_TextureFormat` 안전 변환, `image data` 제로카피 참조) 추출 → `texture2ddecoder`(BC1/BC3/BC7/ETC/ASTC 등, `try_reserve_exact` OOM 가드) 디코딩 → 인플레이스 상하 반전 PNG 인코딩.
 - **음원 추출 (`scanner.rs`):** `AUDIO` 해시 복호화 후 매직 헤더(`OggS`→`ogg`, `RIFF`→`wav`, 기본 `mp3`) 판별. 음원/커버 추출 실패는 `Result`로 전달되어 추출 로그(오류/경고)와 `stderr`에 기록됨.
 - **상태·UI 안전성 (`lib.rs`, `src/App.tsx`):** 뮤텍스 포이즈닝 복구, `open_folder` 디렉터리 검증, 추출 대상 `song_ids` 중복 제거, 스캔 요청 경합 차단(`scanReqIdRef`)·곡 전환 시 이전 차트명 경합 방지(`effectiveChartName`)·Enter 중복 스캔 차단·StrictMode 마운트 정리·복사 타이머 정리·`TextEncoder` 재사용 및 UTF-8 바이트 수 표시·NX20 원문 탭 로딩/오류 표시.
@@ -61,6 +61,14 @@ npx tauri build --no-bundle
 - 마지막 노트 뒤 블록은 버린다. 곡이 끝나고 수천 초 뒤에 장식만 넣어 둔 채보가 있어 마디 번호가 999를 넘는다.
 - **고치기 전에 뽑은 BMS는 다시 뽑아야 한다.** 게임 시각과 4ms 넘게 어긋난 채보가 772개에서 12개로(450곡판), Steam 598곡판 3,533개에서는 16개로 줄었다(Rust판 싱크 경고 860건 → 0건). 남은 것은 아주 느린 구간의 격자 반올림(한 칸)이다.
 - .NET판 `Parsers/StepTimeline.cs`와 같은 계산이다. 한쪽을 고치면 다른 쪽도 고치고 `timing_*` 시험과 .NET의 `Nx20TimingTests.cs`을 함께 맞춘다. 전 채보를 뽑아 비교하면 23개만 다르고, 모두 칸 반올림 방식 차이다(10119번 한 곳 18ms, 나머지 3.3ms 이내).
+
+## 노트를 놓는 격자 (2026-12-23)
+
+- 노트와 BPM 변경은 한 마디 **768분할**에 반올림해 놓고, 줄 길이는 최대공약수로 줄인다(`src-tauri/src/bms_exporter.rs`의 `fine_tick`). 닷넷판 `BmsEventGrid.BasePos`와 같은 규칙이며, 두 판을 함께 고친다.
+- 예전에는 192분할에 먼저 반올림하고 칸이 겹칠 때만 768분할을 썼다. 그래서 5·7연음처럼 격자 밖에 놓인 노트가 최대 1/384마디(BPM 120에서 5.2ms) 어긋났다. **192분할로 되돌리지 말 것.**
+- 전체 3,217개 채보 중 8분의 1(노트 241,528개)을 다시 읽은 비교: 3ms 넘게 어긋난 노트 0개(최대 1.25ms, 예전 최대 4.15ms). 모드(`PIURiseCustom`)는 v0.4.6부터 격자 밖 변속 뒤의 밀림도 메우므로 **변속이 많은 곡은 v0.4.6 이상에서 플레이할 것.**
+- 두 판 비교(2026-12-23): 3,217개 채보의 이벤트가 두 판에서 모두 같다(예전 차이 16개 해소).
+- 테스트: `grid_*` 포함 `cargo test --lib` 46개 통과.
 
 ## 곡 목록과 자켓 (2026-12-23)
 
