@@ -27,6 +27,18 @@ type ActiveTab = "bms" | "raw" | "export";
 type ModeFilter = "ALL" | "Single" | "HalfDouble" | "Double";
 
 const textEncoder = new TextEncoder();
+const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
+
+function sanitizeSaveName(raw: string): string {
+  let s = raw.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_").trim().replace(/[. ]+$/, "");
+  if (!s) return "chart";
+  const dot = s.indexOf(".");
+  const stem = (dot === -1 ? s : s.slice(0, dot)).trimEnd();
+  if (RESERVED_DEVICE_RE.test(stem)) {
+    s = dot === -1 ? `${s}_` : `${s.slice(0, dot)}_${s.slice(dot)}`;
+  }
+  return s;
+}
 
 function modeShortLabel(mode: string): string {
   if (mode === "Single") return "S";
@@ -298,7 +310,7 @@ export default function App() {
     try {
       const outPath = await save({
         title: "BMS 파일 저장",
-        defaultPath: `${chartDetail.songId}_${chartDetail.chartName}.bms`,
+        defaultPath: `${sanitizeSaveName(`${chartDetail.songId}_${chartDetail.chartName}`)}.bms`,
         filters: [{ name: "BMS Chart", extensions: ["bms"] }],
       });
       if (!outPath) return;
@@ -318,6 +330,11 @@ export default function App() {
     if (exporting) return;
     if (targetIds.length === 0) {
       setStatusText("추출할 곡을 1개 이상 선택하세요.");
+      return;
+    }
+    if (!exportOptions.includeBms && !exportOptions.includeAudio && !exportOptions.includeCover) {
+      setActiveTab("export");
+      setStatusText("추출할 항목을 하나 이상 선택하세요.");
       return;
     }
     let pickedDir: string | string[] | null;
@@ -446,7 +463,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="song-list wide">
+          <div className="song-list wide" role="listbox" aria-label="곡 목록">
             {filteredSongs.map((s) => (
               <SongRow
                 key={s.id}

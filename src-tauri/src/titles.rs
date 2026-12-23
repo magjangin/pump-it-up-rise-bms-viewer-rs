@@ -119,6 +119,8 @@ enum Value {
     Other,
 }
 
+const MAX_NRBF_DEPTH: usize = 64;
+
 /// BinaryFormatter 자료를 값으로만 읽는다. BinaryFormatter처럼 자료가 시키는 형식을 만들어 내지 않으므로 안전하다(MS-NRBF).
 /// 곡 표에는 글자만 필요하므로 나머지 값은 건너뛴다.
 struct Nrbf<'a> {
@@ -145,7 +147,7 @@ impl<'a> Nrbf<'a> {
         }
         file.r.skip(16)?; // 뿌리·머리말 번호, 버전
         while data.get(file.r.position()) != Some(&11) {
-            file.value()?; // 11 = 끝
+            file.value(0)?; // 11 = 끝
         }
         let Self { texts, classes, .. } = file;
         let text = |value: Value| match value {
@@ -165,7 +167,10 @@ impl<'a> Nrbf<'a> {
             .collect())
     }
 
-    fn value(&mut self) -> Result<Value, String> {
+    fn value(&mut self, depth: usize) -> Result<Value, String> {
+        if depth > MAX_NRBF_DEPTH {
+            return Err("BinaryFormatter 중첩 깊이가 한도를 넘었습니다.".into());
+        }
         let mut record = self.r.u8()?;
         while record == 12 {
             self.r.skip(4)?; // 어셈블리 이름
@@ -181,7 +186,7 @@ impl<'a> Nrbf<'a> {
                     .get(&id)
                     .cloned()
                     .ok_or("앞에 나오지 않은 형식을 가리킵니다.")?;
-                self.members(layout)
+                self.members(layout, depth + 1)
             }
             4 | 5 => {
                 let id = self.r.i32()?;
@@ -199,7 +204,7 @@ impl<'a> Nrbf<'a> {
                     types,
                 };
                 self.layouts.insert(id, layout.clone());
-                self.members(layout)
+                self.members(layout, depth + 1)
             }
             6 => {
                 let id = self.r.i32()?;
@@ -214,12 +219,11 @@ impl<'a> Nrbf<'a> {
                 }
                 let mut length = 1usize;
                 for _ in 0..self.r.count(4)? {
-                    length = length
-                        .checked_mul(self.r.i32()?.try_into().unwrap_or(usize::MAX))
-                        .ok_or("배열이 너무 깁니다.")?;
+                    let dim = usize::try_from(self.r.i32()?).map_err(|_| "배열이 너무 깁니다.")?;
+                    length = length.checked_mul(dim).ok_or("배열이 너무 깁니다.")?;
                 }
                 let kind = self.types(1)?[0];
-                self.items(length, kind)
+                self.items(length, kind, depth + 1)
             }
             8 => {
                 let primitive = self.r.u8()?;
@@ -241,6 +245,7 @@ impl<'a> Nrbf<'a> {
                 self.items(
                     length.try_into().map_err(|_| "배열 길이가 이상합니다.")?,
                     Kind::Primitive(primitive),
+                    depth + 1,
                 )
             }
             16 | 17 => {
@@ -249,6 +254,7 @@ impl<'a> Nrbf<'a> {
                 self.items(
                     length.try_into().map_err(|_| "배열 길이가 이상합니다.")?,
                     Kind::Object,
+                    depth + 1,
                 )
             }
             other => Err(format!("모르는 기록 종류 {other}")),
@@ -292,19 +298,19 @@ impl<'a> Nrbf<'a> {
             .collect()
     }
 
-    fn members(&mut self, layout: Layout) -> Result<Value, String> {
+    fn members(&mut self, layout: Layout, depth: usize) -> Result<Value, String> {
         let mut values = Vec::with_capacity(layout.members.len());
         for (name, kind) in layout.members.into_iter().zip(layout.types) {
-            values.push((name, self.item(kind)?));
+            values.push((name, self.item(kind, depth)?));
         }
         self.classes.push((layout.name, values));
         Ok(Value::Other)
     }
 
-    fn items(&mut self, length: usize, kind: Kind) -> Result<Value, String> {
+    fn items(&mut self, length: usize, kind: Kind, depth: usize) -> Result<Value, String> {
         let mut at = 0;
         while at < length {
-            at += match self.item(kind)? {
+            at += match self.item(kind, depth)? {
                 Value::Nulls(count) => count.max(1),
                 _ => 1,
             };
@@ -312,10 +318,10 @@ impl<'a> Nrbf<'a> {
         Ok(Value::Other)
     }
 
-    fn item(&mut self, kind: Kind) -> Result<Value, String> {
+    fn item(&mut self, kind: Kind, depth: usize) -> Result<Value, String> {
         match kind {
             Kind::Primitive(primitive) => self.primitive(primitive),
-            Kind::Object => self.value(),
+            Kind::Object => self.value(depth),
         }
     }
 
@@ -416,6 +422,29 @@ mod tests {
         assert!(parse(&data[..data.len() - 5]).is_err());
         assert!(parse(&[1; 40]).is_err());
         assert!(parse(&[]).is_err());
+
+        // 깊이 제한 초과 (중첩 배열 70단계)
+        let mut deep = vec![0; 17];
+        for _ in 0..70 {
+            deep.push(16);
+            int(&mut deep, 1);
+            int(&mut deep, 1);
+        }
+        deep.push(10);
+        deep.push(11);
+        assert!(parse(&deep).is_err());
+
+        // 첫 차원이 0이고 둘째 차원이 음수인 다차원 배열
+        let mut neg_dim = vec![0; 17];
+        neg_dim.push(7);
+        int(&mut neg_dim, 1);
+        neg_dim.push(0); // BinaryArrayTypeEnum::Single
+        int(&mut neg_dim, 2); // rank
+        int(&mut neg_dim, 0);
+        int(&mut neg_dim, -1);
+        neg_dim.push(1);
+        neg_dim.push(11);
+        assert!(parse(&neg_dim).is_err());
     }
 
     #[test]
