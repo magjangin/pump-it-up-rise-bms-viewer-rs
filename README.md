@@ -6,6 +6,7 @@
 .NET + Avalonia로 만든 `pump-it-up-rise-bms-viewer`를 **Tauri v2 + Rust + React**로 옮긴 버전입니다.
 
 ## 주요 기능
+- 곡 목록: 게임 화면처럼 맨 왼쪽에 자켓이 보이고 곡 제목·아티스트·난이도로 보여 주며, 제목·아티스트·ID로 검색됩니다.
 - `PUMP IT UP RISE_Data\DataAssets`와 `StreamingAssets\aa\StandaloneWindows64\preview_assets_*` 폴더를 병렬로 스캔해 곡과 차트(`Single` / `HalfDouble` / `Double`, Lv.1~28)를 찾습니다.
 - 암호화된 차트(`STEP`)와 음원(`AUDIO`)을 AES-256-CBC로 복호화합니다.
 - NX20 차트를 읽어 탭과 홀드를 가립니다(division 메타데이터 `nDivMeta` 8바이트 `(key, val)` 쌍 건너뛰기, 레인·개수·비유한 값 검증 포함).

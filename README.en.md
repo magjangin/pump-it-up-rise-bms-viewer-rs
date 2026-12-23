@@ -8,6 +8,7 @@ A viewer for **PUMP IT UP RISE** that extracts BMS, audio and cover art.
 It is a port of `pump-it-up-rise-bms-viewer` (built with .NET + Avalonia) to **Tauri v2 + Rust + React**.
 
 ## Features
+- Song list: jackets on the left like the in-game list, with song title, artist and levels; search by title, artist or ID
 - Scans the `PUMP IT UP RISE_Data\DataAssets` and `StreamingAssets\aa\StandaloneWindows64\preview_assets_*` folders in parallel to find songs and charts (`Single` / `HalfDouble` / `Double`, Lv.1~28).
 - Decrypts the encrypted charts (`STEP`) and audio (`AUDIO`) with AES-256-CBC.
 - Reads NX20 charts and distinguishes taps from holds (including skipping 8-byte `(key, val)` division metadata pairs counted by `nDivMeta`, plus lane/count/non-finite value validation).

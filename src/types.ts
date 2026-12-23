@@ -1,3 +1,5 @@
+import type { ListRow } from "./SongRow";
+
 export interface ChartSlot {
   name: string;
   mode: string;
@@ -15,6 +17,7 @@ export interface SongEntry {
   hasCover: boolean;
   hasAudio: boolean;
   modes: string[];
+  row: ListRow;
 }
 
 export interface ScanResponse {

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::jackets::ListRow;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartSlot {
@@ -21,6 +23,8 @@ pub struct SongEntry {
     pub has_cover: bool,
     pub has_audio: bool,
     pub modes: Vec<String>,
+    /// 곡 목록에 보일 것
+    pub row: ListRow,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

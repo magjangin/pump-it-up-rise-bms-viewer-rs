@@ -7,14 +7,13 @@ import {
   Download,
   FileCode2,
   FolderOpen,
-  Image as ImageIcon,
   Loader2,
-  Music,
   Package,
   RefreshCw,
   Save,
   Search,
 } from "lucide-react";
+import { fullTitle, SongRow } from "./SongRow";
 import type {
   ChartDetailResponse,
   ExportBatchResult,
@@ -34,13 +33,6 @@ function modeShortLabel(mode: string): string {
   if (mode === "HalfDouble") return "HD";
   if (mode === "Double") return "D";
   return mode;
-}
-
-function modeBadgeClass(mode: string): string {
-  if (mode === "Single") return "badge badge-single";
-  if (mode === "HalfDouble") return "badge badge-halfdouble";
-  if (mode === "Double") return "badge badge-double";
-  return "badge badge-muted";
 }
 
 export default function App() {
@@ -140,7 +132,8 @@ export default function App() {
       if (!q) return true;
       return (
         s.id.toLowerCase().includes(q) ||
-        s.title.toLowerCase().includes(q) ||
+        s.row.title.toLowerCase().includes(q) ||
+        s.row.artist?.toLowerCase().includes(q) ||
         s.charts.some((c) => c.name.toLowerCase().includes(q))
       );
     });
@@ -150,6 +143,13 @@ export default function App() {
     if (!selectedSongId || !scanInfo) return null;
     return scanInfo.songs.find((s) => s.id === selectedSongId) ?? null;
   }, [selectedSongId, scanInfo]);
+
+  const selectSong = (id: string) => {
+    if (id !== selectedSongId) {
+      setSelectedChartName(null);
+      setSelectedSongId(id);
+    }
+  };
 
   const effectiveChartName = useMemo(() => {
     if (!selectedSong) return null;
@@ -404,7 +404,7 @@ export default function App() {
                 <input
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="곡 ID, 차트명 검색 (예: 10001, Double_20)..."
+                  placeholder="제목, 아티스트, 곡 ID, 차트명(Double_20) 검색..."
                 />
               </div>
             </div>
@@ -446,46 +446,18 @@ export default function App() {
             </div>
           </div>
 
-          <div className="song-list">
-            {filteredSongs.map((song) => {
-              const isSelected = song.id === selectedSongId;
-              const isChecked = checkedIds.has(song.id);
-              return (
-                <div
-                  key={song.id}
-                  className={`song-row ${isSelected ? "selected" : ""}`}
-                  onClick={() => {
-                    if (song.id !== selectedSongId) {
-                      setSelectedChartName(null);
-                      setSelectedSongId(song.id);
-                    }
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={isChecked}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={() => toggleCheck(song.id)}
-                  />
-                  <div style={{ minWidth: 0 }}>
-                    <div className="song-title">{song.title}</div>
-                    <div className="song-meta">
-                      <span>ID: {song.id}</span>
-                      <span>· {song.charts.length}개 차트</span>
-                      {song.hasAudio && <Music size={11} color="#38bdf8" />}
-                      {song.hasCover && <ImageIcon size={11} color="#34d399" />}
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", gap: 3 }}>
-                    {song.modes.map((m) => (
-                      <span key={m} className={modeBadgeClass(m)}>
-                        {modeShortLabel(m)}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
+          <div className="song-list wide">
+            {filteredSongs.map((s) => (
+              <SongRow
+                key={s.id}
+                id={s.id}
+                row={s.row}
+                selected={selectedSongId === s.id}
+                checked={checkedIds.has(s.id)}
+                onSelect={() => selectSong(s.id)}
+                onCheck={() => toggleCheck(s.id)}
+              />
+            ))}
             {filteredSongs.length === 0 && (
               <div className="empty-state" style={{ padding: 32 }}>
                 <span>{scanning ? "스캔 중..." : "표시할 곡이 없습니다."}</span>
@@ -508,7 +480,7 @@ export default function App() {
 
             <div className="header-info">
               <div className="header-title">
-                {selectedSong ? selectedSong.title : "곡을 선택하세요"}
+                {selectedSong ? fullTitle(selectedSong.row) : "곡을 선택하세요"}
               </div>
               {selectedSong && (
                 <div className="header-badges">

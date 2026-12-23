@@ -1,9 +1,11 @@
 mod bms_exporter;
 mod crypto;
+mod jackets;
 mod models;
 mod nx20_parser;
 mod scanner;
 mod step_timeline;
+mod titles;
 mod unity_bundle;
 
 use std::collections::{HashMap, HashSet};
@@ -13,7 +15,7 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use tauri::State;
+use tauri::{Manager, State};
 
 use models::{
     ChartDetailResponse, ExportBatchResult, ExportOptions, ScanResponse, SongDetailResponse,
@@ -212,6 +214,16 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState {
             songs_by_id: Mutex::new(HashMap::new()),
+        })
+        .register_asynchronous_uri_scheme_protocol(jackets::SCHEME, {
+            let loader = jackets::JacketLoader::new("pump-it-up-rise");
+            move |context, request, responder| {
+                let state = context.app_handle().state::<AppState>();
+                jackets::serve(&loader, &request, responder, |id| {
+                    let songs = state.lock_songs();
+                    songs.get(id)?.row.jacket.clone()
+                });
+            }
         })
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![

@@ -9,10 +9,12 @@ use rayon::prelude::*;
 
 use crate::bms_exporter;
 use crate::crypto;
+use crate::jackets::ListRow;
 use crate::models::{
     ChartSlot, ExportBatchResult, ExportOptions, ParsedChart, SongEntry, SongExportResult,
 };
 use crate::nx20_parser;
+use crate::titles;
 use crate::unity_bundle::{AssetValue, SerializedFile, UnityBundle, CLASS_TEXTURE2D};
 
 pub const DEFAULT_PRIMARY_PATH: &str = r"H:\pump it up hwa";
@@ -173,17 +175,14 @@ pub fn scan_songs(game_root: &Path) -> Result<Vec<SongEntry>, String> {
                 has_cover,
                 has_audio,
                 modes,
+                row: ListRow::default(),
             })
         })
         .collect();
+    titles::apply(&mut songs, &aa_dir);
 
-    songs.sort_by(|a, b| match (a.id.parse::<i64>(), b.id.parse::<i64>()) {
-        (Ok(ai), Ok(bi)) => ai.cmp(&bi),
-        _ => a
-            .id
-            .to_ascii_lowercase()
-            .cmp(&b.id.to_ascii_lowercase()),
-    });
+    // 숫자 ID부터 차례대로, `13a3`처럼 글자가 섞인 ID는 그 뒤에 둔다.
+    songs.sort_by_cached_key(|s| (s.id.parse().unwrap_or(u64::MAX), s.id.to_ascii_lowercase()));
 
     Ok(songs)
 }

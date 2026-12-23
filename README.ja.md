@@ -8,6 +8,7 @@
 .NET + Avalonia で作られた `pump-it-up-rise-bms-viewer` を **Tauri v2 + Rust + React** に移植したバージョンです。
 
 ## 主な機能
+- 曲リスト：ゲーム画面のように左端にジャケットを表示し、曲名・アーティスト・難易度も並びます。曲名・アーティスト・IDで検索できます。
 - `PUMP IT UP RISE_Data\DataAssets` と `StreamingAssets\aa\StandaloneWindows64\preview_assets_*` フォルダを並列でスキャンし、楽曲と譜面（`Single` / `HalfDouble` / `Double`、Lv.1~28）を探します。
 - 暗号化された譜面（`STEP`）と音源（`AUDIO`）を AES-256-CBC で復号します。
 - NX20 譜面を読み込み、タップとホールドを判別します（`nDivMeta` 件分の 8 バイト `(key, val)` division メタデータのスキップ、およびレーン数・件数・非有限値の検証に対応）。
