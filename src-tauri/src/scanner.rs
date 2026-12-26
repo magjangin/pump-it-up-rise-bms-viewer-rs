@@ -312,6 +312,29 @@ fn alloc_u32_buf(count: usize) -> Option<Vec<u32>> {
     Some(buf)
 }
 
+fn decode_block_texture<E>(
+    data: &[u8],
+    w: usize,
+    h: usize,
+    block_w: usize,
+    block_h: usize,
+    bytes_per_block: usize,
+    decoder: impl FnOnce(&[u8], usize, usize, &mut [u32]) -> Result<(), E>,
+) -> Option<Vec<u8>> {
+    // 손상된 큰 치수로 1GiB 버퍼 할당을 시도하기 전에 최소 압축 블록 바이트 수를 검증한다.
+    let min_bytes = w
+        .div_ceil(block_w)
+        .checked_mul(h.div_ceil(block_h))?
+        .checked_mul(bytes_per_block)?;
+    if data.len() < min_bytes {
+        return None;
+    }
+    let count = w.checked_mul(h)?;
+    let mut buf = alloc_u32_buf(count)?;
+    decoder(data, w, h, &mut buf).ok()?;
+    u32_bgra_to_rgba(&buf)
+}
+
 fn u32_bgra_to_rgba(pixels: &[u32]) -> Option<Vec<u8>> {
     let byte_len = pixels.len().checked_mul(4)?;
     let mut out = Vec::new();
@@ -377,57 +400,21 @@ fn decode_unity_texture(data: &[u8], w: usize, h: usize, fmt: i32) -> Option<Vec
             Some(out)
         }
         // DXT1 (BC1)
-        10 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_bc1(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
+        10 => decode_block_texture(data, w, h, 4, 4, 8, texture2ddecoder::decode_bc1),
         // DXT5 (BC3)
-        12 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_bc3(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
+        12 => decode_block_texture(data, w, h, 4, 4, 16, texture2ddecoder::decode_bc3),
         // BC7
-        25 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_bc7(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
+        25 => decode_block_texture(data, w, h, 4, 4, 16, texture2ddecoder::decode_bc7),
         // ETC_RGB4
-        34 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_etc1(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
+        34 => decode_block_texture(data, w, h, 4, 4, 8, texture2ddecoder::decode_etc1),
         // ETC2_RGB
-        45 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_etc2_rgb(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
+        45 => decode_block_texture(data, w, h, 4, 4, 8, texture2ddecoder::decode_etc2_rgb),
         // ETC2_RGBA8
-        47 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_etc2_rgba8(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
+        47 => decode_block_texture(data, w, h, 4, 4, 16, texture2ddecoder::decode_etc2_rgba8),
         // ASTC_4x4 (48) / ASTC_6x6 (50) / ASTC_8x8 (52)
-        48 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_astc_4_4(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
-        50 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_astc_6_6(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
-        52 => {
-            let mut buf = alloc_u32_buf(count)?;
-            texture2ddecoder::decode_astc_8_8(data, w, h, &mut buf).ok()?;
-            u32_bgra_to_rgba(&buf)
-        }
+        48 => decode_block_texture(data, w, h, 4, 4, 16, texture2ddecoder::decode_astc_4_4),
+        50 => decode_block_texture(data, w, h, 6, 6, 16, texture2ddecoder::decode_astc_6_6),
+        52 => decode_block_texture(data, w, h, 8, 8, 16, texture2ddecoder::decode_astc_8_8),
         _ => None,
     }
 }
@@ -688,5 +675,13 @@ mod tests {
         assert_eq!(sanitize_file_name("  trailing. . "), "trailing");
         assert_eq!(sanitize_file_name("..."), "untitled");
         assert_eq!(sanitize_file_name(&"가".repeat(200)).chars().count(), 120);
+    }
+
+    #[test]
+    fn compressed_texture_rejects_short_data_before_allocating() {
+        assert!(decode_unity_texture(&[0u8; 4], 4096, 4096, 10).is_none());
+        assert!(decode_unity_texture(&[0u8; 4], 4096, 4096, 25).is_none());
+        assert!(decode_unity_texture(&[0u8; 4], 4096, 4096, 48).is_none());
+        assert!(decode_unity_texture(&[0u8; 4], 4096, 4096, 52).is_none());
     }
 }

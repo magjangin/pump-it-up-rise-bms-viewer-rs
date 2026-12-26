@@ -256,6 +256,8 @@ impl<'a> BinReader<'a> {
     }
 }
 
+const MAX_LZMA_BLOCK_SIZE: usize = 512 * 1024 * 1024;
+
 fn decompress_block(
     compressed: &[u8],
     uncompressed_size: usize,
@@ -270,6 +272,11 @@ fn decompress_block(
                 return Err(format!(
                     "LZMA 블록이 너무 짧습니다 ({} 바이트, 최소 5바이트 필요)",
                     compressed.len()
+                ));
+            }
+            if uncompressed_size > MAX_LZMA_BLOCK_SIZE {
+                return Err(format!(
+                    "LZMA 압축 해제 크기가 상한(512 MiB)을 초과했습니다: {uncompressed_size} 바이트"
                 ));
             }
             let mut out = Vec::new();
@@ -448,7 +455,7 @@ impl UnityBundle {
         let entry = self
             .entries
             .iter()
-            .find(|e| e.name.eq_ignore_ascii_case(file_name))
+            .find(|e| !file_name.is_empty() && e.name.eq_ignore_ascii_case(file_name))
             .or_else(|| {
                 self.entries.iter().find(|e| {
                     let l = e.name.to_ascii_lowercase();

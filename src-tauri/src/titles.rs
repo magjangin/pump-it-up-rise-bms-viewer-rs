@@ -308,12 +308,16 @@ impl<'a> Nrbf<'a> {
     }
 
     fn items(&mut self, length: usize, kind: Kind, depth: usize) -> Result<Value, String> {
-        let mut at = 0;
+        if matches!(kind, Kind::Primitive(17)) && length > 0 {
+            return Err("비정상적인 빈 원소 배열입니다.".into());
+        }
+        let mut at = 0usize;
         while at < length {
-            at += match self.item(kind, depth)? {
+            let step = match self.item(kind, depth)? {
                 Value::Nulls(count) => count.max(1),
                 _ => 1,
             };
+            at = at.saturating_add(step);
         }
         Ok(Value::Other)
     }

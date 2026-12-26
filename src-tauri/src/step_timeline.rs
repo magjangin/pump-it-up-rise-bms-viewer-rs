@@ -183,7 +183,7 @@ impl StepTimeline {
 
         // BMS 출력 자릿수(소수 셋째 자리)로 반올림한 BPM으로 시계를 맞춘다
         let fitted = (measure_ms / (to_ms - from_ms) * 1000.0).round() / 1000.0;
-        if fitted <= 0.0 {
+        if !fitted.is_finite() || fitted <= 0.0 {
             return clock;
         }
         self.set_bpm(from_ms, from_pos, fitted);
