@@ -27,7 +27,7 @@ type ActiveTab = "bms" | "raw" | "export";
 type ModeFilter = "ALL" | "Single" | "HalfDouble" | "Double";
 
 const textEncoder = new TextEncoder();
-const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
+const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
 
 function sanitizeSaveName(raw: string): string {
   let s = raw.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_").trim().replace(/[. ]+$/, "");
@@ -221,6 +221,7 @@ export default function App() {
     }
 
     let cancelled = false;
+    setChartDetail(null);
     setLoadingChart(true);
     setChartError(null);
     setStatusText(`${selectedSong.id} / ${effectiveChartName} 복호화 및 BMS 변환 중...`);
@@ -547,7 +548,7 @@ export default function App() {
               </button>
             </div>
 
-            {activeTab === "bms" && chartDetail && (
+            {activeTab === "bms" && !loadingChart && chartDetail && (
               <div style={{ display: "flex", gap: 6, padding: "4px 0" }}>
                 <button className="btn" onClick={handleCopyBms}>
                   {copied ? <Check size={13} color="#34d399" /> : <Copy size={13} />}
