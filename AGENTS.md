@@ -49,6 +49,8 @@ npx tauri build --no-bundle
 - **샘플 검증 (`10001`, 8개 차트):** 첫 차트 `Single_8` (5키, BPM 155.00, 노트 445 [탭 432, 롱 13]) — BMS **4,956 bytes**, 오디오 `mp3` **2,862,144 bytes**, 커버 PNG **2,106,959 bytes** (49 ms)
 - **단일 실행 파일:** `H:\source\repos\pump-it-up-rise-bms-viewer-rs\src-tauri\target\release\pump-it-up-rise-bms-viewer-rs.exe` (**10.47 MB / 10,974,720 bytes**)
 
+> **쓰는 실행 파일은 `publish\pump-it-up-rise-bms-viewer-rs.exe`에 둔다(Git 제외, 2026-12-26):** `src-tauri\target`은 디스크를 정리할 때 통째로 지워져 EXE까지 두 번 사라졌다. 새로 빌드하면 `target\release`의 EXE를 `publish`로 복사한다.
+
 ## NX20 시간 규칙과 노트 종류 (2026-12-22 확인)
 
 게임 ISIL(`PUMP IT UP RISE-unity-il2cpp/isil_dump`의 `StepLoader.Load`·`CalcStepTotal`, 빌드 27467199)과 전 채보 3,217개로 확인했다.
