@@ -30,7 +30,12 @@ const textEncoder = new TextEncoder();
 const RESERVED_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9\u00b9\u00b2\u00b3])$/i;
 
 function sanitizeSaveName(raw: string): string {
-  let s = raw.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_").trim().replace(/[. ]+$/, "");
+  let s = raw.replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_");
+  const chars = Array.from(s);
+  if (chars.length > 120) {
+    s = chars.slice(0, 120).join("");
+  }
+  s = s.trim().replace(/[. ]+$/, "");
   if (!s) return "chart";
   const dot = s.indexOf(".");
   const stem = (dot === -1 ? s : s.slice(0, dot)).trimEnd();
@@ -288,9 +293,10 @@ export default function App() {
   };
 
   const handleCopyBms = async () => {
-    if (!chartDetail?.bmsText) return;
+    const activeDetail = chartDetail;
+    if (!activeDetail?.bmsText || loadingChart) return;
     try {
-      await navigator.clipboard.writeText(chartDetail.bmsText);
+      await navigator.clipboard.writeText(activeDetail.bmsText);
       setCopied(true);
       setStatusText("BMS 텍스트를 클립보드에 복사했습니다.");
       if (copyTimerRef.current !== null) {
@@ -306,18 +312,19 @@ export default function App() {
   };
 
   const handleSaveBms = async () => {
-    if (!chartDetail || savingBms) return;
+    const activeDetail = chartDetail;
+    if (!activeDetail || loadingChart || savingBms) return;
     setSavingBms(true);
     try {
       const outPath = await save({
         title: "BMS 파일 저장",
-        defaultPath: `${sanitizeSaveName(`${chartDetail.songId}_${chartDetail.chartName}`)}.bms`,
+        defaultPath: `${sanitizeSaveName(`${activeDetail.songId}_${activeDetail.chartName}`)}.bms`,
         filters: [{ name: "BMS Chart", extensions: ["bms"] }],
       });
       if (!outPath) return;
       const bytes = await invoke<number>("save_text_file", {
         path: outPath,
-        content: chartDetail.bmsText,
+        content: activeDetail.bmsText,
       });
       setStatusText(`BMS 저장 완료: ${outPath} (${bytes.toLocaleString()} B)`);
     } catch (err) {

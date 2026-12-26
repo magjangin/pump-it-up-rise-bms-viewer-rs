@@ -1,7 +1,8 @@
 use std::collections::HashSet;
-use std::fs;
-use std::io::Cursor;
+use std::fs::{self, OpenOptions};
+use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use base64::Engine;
@@ -500,6 +501,63 @@ fn is_reserved_device_name(name: &str) -> bool {
     }
 }
 
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 같은 디렉터리에 고유 임시 파일을 써서 `rename`으로 원자적 교체하고, 실패 시 임시 파일을 정리한다.
+pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let pid = std::process::id();
+
+    let mut temp_path = None;
+    let mut temp_file = None;
+    let mut last_err = None;
+    for _ in 0..32 {
+        let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let cand = parent.join(format!(".{file_name}.{pid}.{seq}.tmp"));
+        match OpenOptions::new().write(true).create_new(true).open(&cand) {
+            Ok(f) => {
+                temp_path = Some(cand);
+                temp_file = Some(f);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_err = Some(e);
+            }
+            Err(e) => {
+                return Err(format!("임시 파일 생성 실패 ({}): {e}", cand.display()));
+            }
+        }
+    }
+    let (Some(temp_path), Some(mut file)) = (temp_path, temp_file) else {
+        return Err(format!(
+            "임시 파일 생성 실패 ({}): {}",
+            path.display(),
+            last_err
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "고유 이름 확보 실패".to_string())
+        ));
+    };
+
+    let write_res = file.write_all(bytes).and_then(|()| file.flush());
+    drop(file);
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!("임시 파일 쓰기 실패 ({}): {e}", temp_path.display()));
+    }
+    if let Err(e) = fs::rename(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!("파일 교체 실패 ({}): {e}", path.display()));
+    }
+    Ok(())
+}
+
 fn export_single_song(
     song: &SongEntry,
     parent_dir: &Path,
@@ -528,10 +586,12 @@ fn export_single_song(
     if options.include_audio {
         if let Some(ref audio_path) = song.audio_file_path {
             match extract_audio_bytes(Path::new(audio_path)) {
-                Ok((bytes, ext)) => match fs::write(song_dir.join(format!("music.{ext}")), &bytes) {
-                    Ok(_) => audio_saved = true,
-                    Err(e) => errors.push(format!("오디오 저장 실패: {e}")),
-                },
+                Ok((bytes, ext)) => {
+                    match write_file_atomic(&song_dir.join(format!("music.{ext}")), &bytes) {
+                        Ok(_) => audio_saved = true,
+                        Err(e) => errors.push(format!("오디오 저장 실패: {e}")),
+                    }
+                }
                 Err(e) => errors.push(format!("오디오 추출 실패: {e}")),
             }
         }
@@ -540,7 +600,7 @@ fn export_single_song(
     if options.include_cover {
         if let Some(ref bundle_path) = song.cover_bundle_path {
             match extract_cover_png(Path::new(bundle_path)) {
-                Ok(png_bytes) => match fs::write(song_dir.join("cover.png"), &png_bytes) {
+                Ok(png_bytes) => match write_file_atomic(&song_dir.join("cover.png"), &png_bytes) {
                     Ok(_) => cover_saved = true,
                     Err(e) => errors.push(format!("커버 저장 실패: {e}")),
                 },
@@ -565,7 +625,7 @@ fn export_single_song(
                         file_name = format!("{base}_{dup}.bms");
                         dup += 1;
                     }
-                    match fs::write(song_dir.join(&file_name), bms.text.as_bytes()) {
+                    match write_file_atomic(&song_dir.join(&file_name), bms.text.as_bytes()) {
                         Ok(_) => bms_saved += 1,
                         Err(e) => errors.push(format!("{file_name} 저장 실패: {e}")),
                     }
@@ -683,5 +743,28 @@ mod tests {
         assert!(decode_unity_texture(&[0u8; 4], 4096, 4096, 25).is_none());
         assert!(decode_unity_texture(&[0u8; 4], 4096, 4096, 48).is_none());
         assert!(decode_unity_texture(&[0u8; 4], 4096, 4096, 52).is_none());
+    }
+
+    #[test]
+    fn write_file_atomic_creates_replaces_and_leaves_no_temp() {
+        let dir = std::env::temp_dir().join(format!("piu-rise-atomic-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("sample.bms");
+
+        write_file_atomic(&target, b"first").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+
+        write_file_atomic(&target, b"second-content").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"second-content");
+
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "남은 임시 파일: {leftovers:?}");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

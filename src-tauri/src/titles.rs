@@ -261,11 +261,14 @@ impl<'a> Nrbf<'a> {
         }
     }
 
-    /// 길이가 7비트씩 앞에 적힌 문자열
+    /// 길이가 7비트씩 앞에 적힌 문자열 (MS-NRBF 7-bit Int32 인코딩)
     fn text(&mut self) -> Result<String, String> {
         let mut length = 0usize;
         for shift in (0..35).step_by(7) {
             let byte = self.r.u8()?;
+            if shift == 28 && byte > 0x07 {
+                return Err("문자열 길이가 이상합니다.".into());
+            }
             length |= ((byte & 0x7F) as usize) << shift;
             if byte < 0x80 {
                 return Ok(String::from_utf8_lossy(self.r.take(length)?).into_owned());
@@ -449,6 +452,14 @@ mod tests {
         neg_dim.push(1);
         neg_dim.push(11);
         assert!(parse(&neg_dim).is_err());
+
+        // 7비트 인코딩 문자열 길이가 Int32 양수 범위를 넘으면 거부
+        let mut overflow_len = vec![0; 17];
+        overflow_len.push(6);
+        int(&mut overflow_len, 1);
+        overflow_len.extend([0x80, 0x80, 0x80, 0x80, 0x08]);
+        overflow_len.push(11);
+        assert!(parse(&overflow_len).is_err());
     }
 
     #[test]

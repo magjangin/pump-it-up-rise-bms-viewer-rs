@@ -258,20 +258,24 @@ impl<'a> BinReader<'a> {
 
 const MAX_LZMA_BLOCK_SIZE: usize = 512 * 1024 * 1024;
 
-fn decompress_block(
-    compressed: &[u8],
+fn validate_block_sizes(
+    compressed_len: usize,
     uncompressed_size: usize,
     comp_type: u32,
-) -> Result<Vec<u8>, String> {
+) -> Result<(), String> {
     match comp_type {
-        0 => Ok(compressed.to_vec()),
-        1 => {
-            // UnityFS LZMA 블록은 5바이트 props 뒤에 바로 원시 스트림이 오고, .lzma 파일 헤더의
-            // 8바이트 압축 해제 크기 필드가 없다. 크기는 블록 정보에서 받은 값을 넘겨준다.
-            if compressed.len() < 5 {
+        0 => {
+            if uncompressed_size > compressed_len {
                 return Err(format!(
-                    "LZMA 블록이 너무 짧습니다 ({} 바이트, 최소 5바이트 필요)",
-                    compressed.len()
+                    "비압축 블록 크기가 비정상입니다: {compressed_len} → {uncompressed_size}"
+                ));
+            }
+            Ok(())
+        }
+        1 => {
+            if compressed_len < 5 {
+                return Err(format!(
+                    "LZMA 블록이 너무 짧습니다 ({compressed_len} 바이트, 최소 5바이트 필요)"
                 ));
             }
             if uncompressed_size > MAX_LZMA_BLOCK_SIZE {
@@ -279,6 +283,32 @@ fn decompress_block(
                     "LZMA 압축 해제 크기가 상한(512 MiB)을 초과했습니다: {uncompressed_size} 바이트"
                 ));
             }
+            Ok(())
+        }
+        // LZ4 최대 압축률(약 255:1)을 넘는 크기는 손상된 블록 정보로 보고 할당 전에 거부한다.
+        2 | 3 => {
+            if uncompressed_size > compressed_len.saturating_mul(255).saturating_add(64) {
+                return Err(format!(
+                    "LZ4 블록 크기가 비정상입니다: {compressed_len} → {uncompressed_size}"
+                ));
+            }
+            Ok(())
+        }
+        other => Err(format!("지원하지 않는 UnityFS 압축 방식: {other}")),
+    }
+}
+
+fn decompress_block(
+    compressed: &[u8],
+    uncompressed_size: usize,
+    comp_type: u32,
+) -> Result<Vec<u8>, String> {
+    validate_block_sizes(compressed.len(), uncompressed_size, comp_type)?;
+    match comp_type {
+        0 => Ok(compressed[..uncompressed_size].to_vec()),
+        1 => {
+            // UnityFS LZMA 블록은 5바이트 props 뒤에 바로 원시 스트림이 오고, .lzma 파일 헤더의
+            // 8바이트 압축 해제 크기 필드가 없다. 크기는 블록 정보에서 받은 값을 넘겨준다.
             let mut out = Vec::new();
             out.try_reserve_exact(uncompressed_size).map_err(|e| {
                 format!("LZMA 출력 버퍼 할당 실패 ({uncompressed_size} 바이트): {e}")
@@ -299,13 +329,6 @@ fn decompress_block(
                 ));
             }
             Ok(out)
-        }
-        // LZ4 최대 압축률(약 255:1)을 넘는 크기는 손상된 블록 정보로 보고 할당 전에 거부한다.
-        2 | 3 if uncompressed_size > compressed.len().saturating_mul(255).saturating_add(64) => {
-            Err(format!(
-                "LZ4 블록 크기가 비정상입니다: {} → {uncompressed_size}",
-                compressed.len()
-            ))
         }
         2 | 3 => lz4_flex::block::decompress(compressed, uncompressed_size)
             .map_err(|e| format!("LZ4 압축 해제 실패: {e}")),
@@ -362,11 +385,12 @@ impl UnityBundle {
         let comp_type = flags & 0x3F;
         let info_at_end = (flags & 0x80) != 0;
 
-        let (info_bytes_compressed, blocks_start) = if info_at_end {
+        let (info_bytes_compressed, blocks_start, blocks_limit) = if info_at_end {
             if raw.len() < comp_info_size || raw.len() - comp_info_size < header_end {
                 return Err("번들 블록 정보 영역이 잘렸습니다.".into());
             }
-            (&raw[raw.len() - comp_info_size..], header_end)
+            let limit = raw.len() - comp_info_size;
+            (&raw[limit..], header_end, limit)
         } else {
             let end = header_end
                 .checked_add(comp_info_size)
@@ -374,7 +398,7 @@ impl UnityBundle {
             if end > raw.len() {
                 return Err("번들 헤더 블록 정보가 잘렸습니다.".into());
             }
-            (&raw[header_end..end], end)
+            (&raw[header_end..end], end, raw.len())
         };
 
         let info_bytes = decompress_block(info_bytes_compressed, uncomp_info_size, comp_type)?;
@@ -383,14 +407,20 @@ impl UnityBundle {
         let block_count = ir.read_count_u32(10, "블록")?;
         let mut blocks = Vec::with_capacity(block_count);
         let mut total_uncomp = 0usize;
+        let mut total_comp = 0usize;
         for _ in 0..block_count {
             let u_sz = ir.read_u32()? as usize;
             let c_sz = ir.read_u32()? as usize;
             let b_flags = ir.read_u16()?;
+            let b_comp = (b_flags & 0x3F) as u32;
+            validate_block_sizes(c_sz, u_sz, b_comp)?;
+            total_comp = total_comp
+                .checked_add(c_sz)
+                .ok_or("번들 압축 데이터 총 크기가 오버플로되었습니다.")?;
             total_uncomp = total_uncomp
                 .checked_add(u_sz)
                 .ok_or("번들 압축 해제 총 크기가 오버플로되었습니다.")?;
-            blocks.push((u_sz, c_sz, (b_flags & 0x3F) as u32));
+            blocks.push((u_sz, c_sz, b_comp));
         }
 
         let dir_count = ir.read_count_u32(21, "디렉터리 엔트리")?;
@@ -403,10 +433,6 @@ impl UnityBundle {
             entries.push(BundleEntry { name, offset, size });
         }
 
-        // 블록 정보의 크기는 손상될 수 있으므로 할당 실패를 오류로 돌려준다 (중단 대신).
-        let mut data = Vec::new();
-        data.try_reserve(total_uncomp)
-            .map_err(|e| format!("번들 데이터 버퍼 할당 실패 ({total_uncomp} 바이트): {e}"))?;
         let mut cur = blocks_start;
         if (flags & 0x200) != 0 {
             let rem = cur & 15;
@@ -416,8 +442,19 @@ impl UnityBundle {
                     .ok_or("번들 블록 정렬 오버플로")?;
             }
         }
+        if cur
+            .checked_add(total_comp)
+            .is_none_or(|end| end > blocks_limit)
+        {
+            return Err("번들 데이터 블록이 잘렸습니다.".into());
+        }
+
+        // 블록 정보의 크기는 손상될 수 있으므로 할당 실패를 오류로 돌려준다 (중단 대신).
+        let mut data = Vec::new();
+        data.try_reserve(total_uncomp)
+            .map_err(|e| format!("번들 데이터 버퍼 할당 실패 ({total_uncomp} 바이트): {e}"))?;
         for (u_sz, c_sz, b_comp) in blocks {
-            if cur.checked_add(c_sz).is_none_or(|end| end > raw.len()) {
+            if cur.checked_add(c_sz).is_none_or(|end| end > blocks_limit) {
                 return Err("번들 데이터 블록이 잘렸습니다.".into());
             }
             let slice = &raw[cur..cur + c_sz];
@@ -843,6 +880,51 @@ mod lzma_block_tests {
         // 5바이트 미만 입력은 큰 uncompressed_size 버퍼를 할당하기 전에 거부해야 한다.
         assert!(decompress_block(&[], usize::MAX / 2, 1).is_err());
         assert!(decompress_block(&[0x5D, 0x00, 0x00, 0x00], usize::MAX / 2, 1).is_err());
+    }
+
+    #[test]
+    fn from_bytes_rejects_corrupt_block_sizes_and_trailing_overlap() {
+        let build_bundle = |u_sz: u32, c_sz: u32, b_flags: u16, info_at_end: bool, payload: &[u8]| {
+            let mut info = Vec::new();
+            info.extend_from_slice(&[0u8; 16]); // hash
+            info.extend_from_slice(&1u32.to_be_bytes()); // block_count
+            info.extend_from_slice(&u_sz.to_be_bytes());
+            info.extend_from_slice(&c_sz.to_be_bytes());
+            info.extend_from_slice(&b_flags.to_be_bytes());
+            info.extend_from_slice(&0u32.to_be_bytes()); // dir_count
+
+            let mut raw = Vec::new();
+            raw.extend_from_slice(b"UnityFS\0");
+            raw.extend_from_slice(&6u32.to_be_bytes());
+            raw.extend_from_slice(b"5.x.x\0");
+            raw.extend_from_slice(b"2022.3.0f1\0");
+            raw.extend_from_slice(&0i64.to_be_bytes()); // bundle_size
+            raw.extend_from_slice(&(info.len() as u32).to_be_bytes());
+            raw.extend_from_slice(&(info.len() as u32).to_be_bytes());
+            let flags: u32 = if info_at_end { 0x80 } else { 0 };
+            raw.extend_from_slice(&flags.to_be_bytes());
+            if info_at_end {
+                raw.extend_from_slice(payload);
+                raw.extend_from_slice(&info);
+            } else {
+                raw.extend_from_slice(&info);
+                raw.extend_from_slice(payload);
+            }
+            raw
+        };
+
+        // LZ4 과대 압축 해제 크기 사전 거부
+        let bogus_lz4 = build_bundle(u32::MAX, 16, 2, false, &[0u8; 16]);
+        assert!(UnityBundle::from_bytes(&bogus_lz4).is_err());
+
+        // info_at_end일 때 데이터 블록이 끝단 블록 정보 영역과 겹치면 거부
+        let overlap = build_bundle(8, 8, 0, true, &[0u8; 4]);
+        assert!(UnityBundle::from_bytes(&overlap).is_err());
+
+        // 비압축 블록이 정상 범위이면 통과
+        let valid = build_bundle(4, 4, 0, true, b"test");
+        let parsed = UnityBundle::from_bytes(&valid).unwrap();
+        assert_eq!(parsed.data, b"test");
     }
 
     #[test]

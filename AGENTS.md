@@ -9,9 +9,9 @@
 - **복호화 (`src-tauri/src/crypto.rs`):** `SHA256(prefix + key)` 대문자 HEX(`STEP`, `AUDIO`) 매핑 + `SecurityPlayerPrefs` 호환 PBKDF2-HMAC-SHA1(1000회, Salt `7154828076139744524i64.to_le_bytes()`) → AES-256-CBC / PKCS7 복호화.
 - **NX20 파서 (`src-tauri/src/nx20_parser.rs`):** `"NX20"` 헤더, 메타, 블록/디비전, division 메타데이터(`nDivMeta`개 × 8바이트 `(key, val)` 쌍 건너뛰기·기록), RLE 빈 줄(`0x80`), 탭/홀드(`LongStart=4`, `LongMiddle=8`, `LongEnd=12`) 및 미종료 홀드 처리. 레인 수(1~64)·개수 음수/오버플로·비유한(`NaN`/`Infinity`) 값 검증 포함 (`row_sec`/`row_beat` 비유한 가드 포함).
 - **BMS 역변환 (`src-tauri/src/bms_exporter.rs`):** `#BMSEDITER_PROFILE pump_it_up_rise`, 1P 5키(`16, 11, 12, 13, 14`), 2P 5키(`26, 21, 22, 23, 24`), `#WAV01` tap / `#WAV02` hold_start / `#WAV03` hold_end, `#BPM01`..`#BPMFF` 변속 + GCD 최소 분모 축약(768 ticks/measure); 첫 division `msStart` 기준 `#BMSEDITER_OFFSET`, 한 마디 768분할에 놓고 겹치면 이웃 칸으로 옮겨 덮어쓰지 않음 — README "BMS 출력 규칙" 참고. `#TITLE` 개행·제어문자 치환, 비유한/0 이하 BPM 필터링, 스택 기반 충돌 체크(`[false; 768]`) 및 무할당 `EventGrid` 적용.
-- **커버 디코딩 (`src-tauri/src/unity_bundle.rs`, `scanner.rs`):** `preview_assets_*` 안의 `preview*.bundle`(`previewvideo_` 제외) 중 최대 크기 번들 선택(일부 곡의 ~1KB 스텁 `preview_*.bundle` 대신 `preview1_*.bundle` 자동 폴백) → UnityFS(LZ4/LZMA, checked 오프셋·끝단 블록 정보 중첩 가드·TypeTree 깊이 128/0바이트 배열 가드) 번들에서 `Texture2D`(최대 16384×16384, `m_TextureFormat` 안전 변환, `image data` 제로카피 참조) 추출 → `texture2ddecoder`(BC1/BC3/BC7/ETC/ASTC 등, `try_reserve_exact` OOM 가드) 디코딩 → 인플레이스 상하 반전 PNG 인코딩.
-- **음원 추출 (`scanner.rs`):** `AUDIO` 해시 복호화 후 매직 헤더(`OggS`→`ogg`, `RIFF`→`wav`, 기본 `mp3`) 판별. 음원/커버 추출 실패는 `Result`로 전달되어 추출 로그(오류/경고)와 `stderr`에 기록됨.
-- **상태·UI 안전성 (`lib.rs`, `src/App.tsx`):** 뮤텍스 포이즈닝 복구, `open_folder` 디렉터리 검증, 추출 대상 `song_ids` 중복 제거, 스캔 요청 경합 차단(`scanReqIdRef`)·곡 전환 시 이전 차트명 경합 방지(`effectiveChartName`)·Enter 중복 스캔 차단·StrictMode 마운트 정리·복사 타이머 정리·`TextEncoder` 재사용 및 UTF-8 바이트 수 표시·NX20 원문 탭 로딩/오류 표시.
+- **커버 디코딩 (`src-tauri/src/unity_bundle.rs`, `scanner.rs`):** `preview_assets_*` 안의 `preview*.bundle`(`previewvideo_` 제외) 중 최대 크기 번들 선택(일부 곡의 ~1KB 스텁 `preview_*.bundle` 대신 `preview1_*.bundle` 자동 폴백) → UnityFS(LZ4/LZMA, checked 오프셋·끝단 블록 정보 중첩 가드·예약 전 블록 크기/총량 검증·TypeTree 깊이 128/0바이트 배열 가드) 번들에서 `Texture2D`(최대 16384×16384, `m_TextureFormat` 안전 변환, `image data` 제로카피 참조) 추출 → `texture2ddecoder`(BC1/BC3/BC7/ETC/ASTC 등, `try_reserve_exact` OOM 가드) 디코딩 → 인플레이스 상하 반전 PNG 인코딩.
+- **음원·파일 저장 (`scanner.rs`, `lib.rs`):** `AUDIO` 해시 복호화 후 매직 헤더(`OggS`→`ogg`, `RIFF`→`wav`, 기본 `mp3`) 판별. 음원/커버 추출 실패는 `Result`로 전달되어 추출 로그(오류/경고)와 `stderr`에 기록됨. BMS·음원·커버 저장은 모두 동일 디렉터리 고유 임시 파일 쓰기·`flush`·`rename` 원자적 교체(`write_file_atomic`)로 처리하며 실패 시 임시 파일을 정리한다.
+- **상태·UI 안전성 (`lib.rs`, `src/App.tsx`):** 뮤텍스 포이즈닝 복구, `open_folder` 디렉터리 검증, 추출 대상 `song_ids` 중복 제거, 스캔 요청 경합 차단(`scanReqIdRef`)·곡 전환 시 이전 차트명 경합 방지(`effectiveChartName`)·로딩 중 BMS 복사/저장 가드·Enter 중복 스캔 차단·StrictMode 마운트 정리·복사 타이머 정리·`TextEncoder` 재사용 및 UTF-8 바이트 수 표시·NX20 원문 탭 로딩/오류 표시.
 
 ## 프로젝트 설정
 - **Vite Dev Port:** `1426`
@@ -71,13 +71,13 @@ npx tauri build --no-bundle
 - 전체 3,217개 채보 중 8분의 1(노트 241,528개)을 다시 읽은 비교: 3ms 넘게 어긋난 노트 0개(최대 1.25ms, 예전 최대 4.15ms). 모드(`PIURiseCustom`)는 v0.4.6부터 격자 밖 변속 뒤의 밀림도 메우므로 **변속이 많은 곡은 v0.4.6 이상에서 플레이할 것.**
 - **왕복 대조(2026-12-24, 5키 채보만):** 모드 v0.4.11의 해석기로 다시 읽어 빠진 노트 0개, 최대 오차 1.2ms(450곡판 1,952개)·1.6ms(Steam판 빌드 `27638235` 2,137개). v0.4.9에서는 Steam판 5개 채보에서 노트가 빠지고 3ms를 넘는 노트가 12,872개였으니 **모드는 v0.4.11 이상을 쓸 것.** HalfDouble·Double은 모드가 5키만 지원해 옆 채널(2x) 노트가 빠진다.
 - 두 판 비교(2026-12-23): 3,217개 채보의 이벤트가 두 판에서 모두 같다(예전 차이 16개 해소).
-- 테스트: `grid_*` 포함 `cargo test --lib` 47개 통과 (1 ignored).
+- 테스트: `grid_*` 포함 `cargo test --lib` 50개 통과 (1 ignored).
 
 ## 곡 목록과 자켓 (2026-12-23)
 
 - 왼쪽 목록은 리듬게임 곡 목록처럼 **맨 왼쪽에 자켓**이 온다. 자켓을 빼거나 글자만 있는 목록으로 되돌리지 말 것(사용자 요청). 닷넷판 `pump-it-up-rise-bms-viewer`도 같은 모양이다.
 - 자켓 출처: `preview*.bundle`(`previewvideo_*` 제외)의 첫 텍스처(상세 화면의 커버와 같음, 16:9라 목록 칸도 `wide`). 450곡 중 21곡은 `preview_*.bundle`이 1KB짜리 빈 번들이고 그림이 `preview1_*.bundle`에 있다.
-- 제목 출처: `defaultlocalgroup_assets_db_*.bundle`의 TextAsset `db`. 채보와 같은 방식(`crypto.rs`)으로 풀면 .NET BinaryFormatter 자료다. 형식을 만들어 내지 않고 값만 읽는다(`titles.rs`의 NRBF 읽기). 옆의 `acdb`는 오락실판 표라 RISE 곡이 빠져 있다.
+- 제목 출처: `defaultlocalgroup_assets_db_*.bundle`의 TextAsset `db`. 채보와 같은 방식(`crypto.rs`)으로 풀면 .NET BinaryFormatter 자료다. 형식을 만들어 내지 않고 값만 읽는다(`titles.rs`의 NRBF 읽기, 7비트 문자열 길이 Int32 상한 검증 포함). 옆의 `acdb`는 오락실판 표라 RISE 곡이 빠져 있다.
 - 목록은 숫자 ID 순서이고 `13a3`처럼 글자가 섞인 ID는 그 뒤에 온다. 전에는 견주는 규칙이 앞뒤가 맞지 않아 순서가 섞였다.
 - 화면에 보이는 제목·아티스트는 목록과 상세 제목에만 쓴다. BMS의 `#TITLE`과 추출 폴더 이름은 전과 같다.
 - `src-tauri/src/jackets/`, `src/SongRow.tsx`, `src/song-row.css`는 `-rs` 뷰어 8곳이 함께 쓰는 같은 파일이다. **한 곳만 고치지 말 것.** 게임마다 다른 것은 자켓 위치(`JacketRef`)와 제목(`ListRow`)을 정하는 부분뿐이다.
